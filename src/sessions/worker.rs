@@ -123,6 +123,17 @@ fn codex_home() -> Option<PathBuf> {
     }
 }
 
+/// 마지막 설정만 적용하되 중간에 감시를 껐다면 이전 응답과 재시도 대기를 폐기합니다.
+fn latest_command<T>(first: Option<T>, receiver: &Receiver<Option<T>>) -> (Option<T>, bool) {
+    let mut latest = first;
+    let mut saw_disable = latest.is_none();
+    for command in receiver.try_iter() {
+        saw_disable |= command.is_none();
+        latest = command;
+    }
+    (latest, saw_disable)
+}
+
 /// 두 DB를 워커에서만 소유합니다. 비활성화되면 연결을 닫고 타이머 없이 다음 설정을 기다립니다.
 fn run(
     receiver: Receiver<Option<Request>>,
@@ -132,8 +143,11 @@ fn run(
     let mut next = receiver.recv();
     let mut checks = Rechecks::default();
     while let Ok(command) = next {
-        let Some(request) = receiver.try_iter().last().unwrap_or(command) else {
+        let (latest, saw_disable) = latest_command(command, &receiver);
+        if saw_disable {
             checks = Rechecks::default();
+        }
+        let Some(request) = latest else {
             next = receiver.recv();
             continue;
         };
@@ -210,6 +224,23 @@ fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rapid_reenable_does_not_skip_an_intermediate_disable() {
+        for (first, queued, expected) in [
+            (None, vec![Some(1)], (Some(1), true)),
+            (Some(1), vec![None, Some(2), Some(3)], (Some(3), true)),
+            (Some(1), vec![Some(2), None], (None, true)),
+            (Some(1), vec![Some(2)], (Some(2), false)),
+            (None, vec![], (None, true)),
+        ] {
+            let (sender, receiver) = mpsc::channel();
+            for command in queued {
+                sender.send(command).unwrap();
+            }
+            assert_eq!(latest_command(first, &receiver), expected);
+        }
+    }
+
     #[test]
     fn disabled_start_does_not_create_a_worker_or_open_a_db() {
         let monitor =
