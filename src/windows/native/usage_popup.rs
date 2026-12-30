@@ -830,7 +830,9 @@ unsafe fn paint_content(
         let color = match block.style {
             TextStyle::Meta
             | TextStyle::Project
-            | TextStyle::SessionStatus(SessionKind::Interrupted) => palette.secondary_text,
+            | TextStyle::SessionStatus(SessionKind::Interrupted | SessionKind::Checking) => {
+                palette.secondary_text
+            }
             TextStyle::Error | TextStyle::SessionStatus(SessionKind::Failed) => palette.danger,
             TextStyle::SessionStatus(SessionKind::Running) => palette.accent,
             TextStyle::SessionStatus(SessionKind::Completed) => palette.success,

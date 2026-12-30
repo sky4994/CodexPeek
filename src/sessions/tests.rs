@@ -2,6 +2,7 @@ use super::*;
 
 fn row(kind: SessionKind, time: i64, label: &str, project: Option<(&str, &str)>) -> Entry {
     Entry {
+        lookup: None,
         kind,
         at: time,
         name: label.into(),

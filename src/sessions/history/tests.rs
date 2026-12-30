@@ -37,7 +37,7 @@ fn databases(home: &Path) -> (Connection, Connection) {
         PRAGMA journal_mode=WAL;
         CREATE TABLE threads(id TEXT PRIMARY KEY,updated_at_ms INTEGER,archived INTEGER DEFAULT 0,
             source TEXT DEFAULT 'vscode',thread_source TEXT DEFAULT 'user', agent_path TEXT,attached_thread_parent_id TEXT,
-            project_id TEXT,cwd TEXT,name TEXT);
+            project_id TEXT,cwd TEXT,name TEXT,recency_at_ms INTEGER);
         CREATE INDEX idx_threads_updated_at_ms ON threads(updated_at_ms DESC,id DESC);
         CREATE TABLE project_roots(project_id TEXT,path TEXT);
         CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT);
@@ -122,13 +122,66 @@ fn follows_wal_filters_sessions_and_never_writes() {
 }
 
 #[test]
+fn only_new_turns_missing_from_history_need_a_recheck() {
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    state
+        .execute_batch(
+            "
+        UPDATE threads SET recency_at_ms=9990000 WHERE id='a';
+        UPDATE threads SET recency_at_ms=9915000,updated_at_ms=10000000 WHERE id='b';
+        UPDATE threads SET recency_at_ms=9998000,id='00000000-0000-4000-8000-00000000000c' WHERE id='c';
+        UPDATE threads SET recency_at_ms=9997000,id='00000000-0000-4000-8000-00000000000d' WHERE id='d';
+        UPDATE threads SET recency_at_ms=9995000 WHERE id IN ('e','f','g');
+    ",
+        )
+        .unwrap();
+    turns
+        .execute_batch(
+            "
+        UPDATE thread_turns SET completed_at=100,started_at=90,thread_id='00000000-0000-4000-8000-00000000000c' WHERE thread_id='c';
+        DELETE FROM thread_turns WHERE thread_id='d';
+    ",
+        )
+        .unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    let private = SessionOptions {
+        names: false,
+        recent: false,
+        ..options()
+    };
+    db.update(private, 10000).unwrap();
+    let missing = db
+        .entries
+        .iter()
+        .filter_map(|e| e.lookup.as_ref().map(|k| k.activity))
+        .collect::<Vec<_>>();
+    assert_eq!(missing, [9998, 9997]);
+    let view = super::super::panel(&db.entries, private, Language::Korean, 10000);
+    assert_eq!(view.badge.as_deref(), Some("진행 1"));
+    assert_eq!(view.lines.len(), 3);
+    assert_eq!(view.lines[1].status, "확인 중");
+    turns
+        .execute_batch(
+            "INSERT INTO thread_turns VALUES
+      ('00000000-0000-4000-8000-00000000000c',2,'inProgress',9998,NULL),
+      ('00000000-0000-4000-8000-00000000000d',1,'completed',9997,10001)",
+        )
+        .unwrap();
+    db.update(private, 10002).unwrap();
+    assert_eq!(db.entries.len(), 2);
+    assert!(db.entries.iter().all(|e| e.lookup.is_none()));
+}
+
+#[test]
 fn private_mode_uses_no_names_or_root_tables() {
     let home = Folder::new();
     let (state, _) = databases(&home.0);
     state
         .execute_batch(
             "DROP TABLE project_roots; DROP TABLE projects;
-        ALTER TABLE threads DROP COLUMN name; ALTER TABLE threads DROP COLUMN cwd;",
+        ALTER TABLE threads DROP COLUMN name; ALTER TABLE threads DROP COLUMN cwd;
+        ALTER TABLE threads DROP COLUMN recency_at_ms;",
         )
         .unwrap();
     let mut db = History::open(&home.0).unwrap();

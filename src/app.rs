@@ -579,7 +579,7 @@ impl AppRuntime {
         }
         let profile_state = ProfileRuntimeState::new(runtime_settings, root);
         let selected = profile_state.settings().usage_profiles.selected();
-        let provider: Arc<dyn crate::codex::ProfileAccountProvider> = usage_provider;
+        let provider: Arc<dyn crate::codex::ProfileAccountProvider> = usage_provider.clone();
         let usage_forecast = Arc::new(UsageForecastService::start(
             history_store,
             contexts.iter().map(ProfileExecutionContext::id),
@@ -608,6 +608,7 @@ impl AppRuntime {
             sessions: crate::sessions::SessionMonitor::new(
                 profile_state.settings().sessions,
                 effective_language(profile_state.settings().language),
+                usage_provider,
             ),
             profile_state: std::sync::Mutex::new(profile_state),
             diagnostics: Some(diagnostics),

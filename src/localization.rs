@@ -2156,6 +2156,7 @@ pub(crate) fn session_kind(kind: crate::SessionKind, language: Language) -> &'st
     use crate::SessionKind::*;
     let (ko, en) = match kind {
         Running => ("진행 중", "In progress"),
+        Checking => ("확인 중", "Checking"),
         Completed => ("완료", "Completed"),
         Failed => ("실패", "Failed"),
         Interrupted => ("중단", "Interrupted"),

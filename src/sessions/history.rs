@@ -2,8 +2,8 @@
 #[cfg(test)]
 mod tests;
 use super::{
-    match_root, normalize_root, Entry, Project, ProjectDisplay, SessionKind, SessionOptions,
-    ACTIVE_TTL,
+    match_root, normalize_root, recheck::Key, Entry, Project, ProjectDisplay, SessionKind,
+    SessionOptions, ACTIVE_TTL,
 };
 use rusqlite::{limits::Limit, Connection, OpenFlags, OptionalExtension, Result};
 use std::{
@@ -91,12 +91,15 @@ impl History {
         } else {
             vec![]
         };
-        let mut recent = self.state.prepare(
-            "SELECT id,updated_at_ms FROM threads INDEXED BY idx_threads_updated_at_ms
-             WHERE archived=0 AND updated_at_ms>=?1 AND source='vscode' AND thread_source='user'
+        let recent_sql = "SELECT id,updated_at_ms,recency_at_ms FROM threads INDEXED BY idx_threads_updated_at_ms
+             WHERE archived=0 AND updated_at_ms BETWEEN ?1 AND ?2 AND source='vscode' AND thread_source='user'
              AND agent_path IS NULL AND attached_thread_parent_id IS NULL
-             ORDER BY updated_at_ms DESC,id DESC LIMIT ?2",
-        )?;
+             ORDER BY updated_at_ms DESC,id DESC LIMIT ?3";
+        // 예전 스키마에서는 이름 변경 등도 포함하는 updated_at만으로 재조회를 추측하지 않습니다.
+        let mut recent = self.state.prepare(recent_sql).or_else(|_| {
+            self.state
+                .prepare(&recent_sql.replace("recency_at_ms", "NULL"))
+        })?;
         let mut latest = self.turns.prepare(
             "SELECT status,started_at,completed_at FROM thread_turns INDEXED BY idx_thread_turns_page
              WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1")?;
@@ -114,7 +117,11 @@ impl History {
         } else {
             None
         };
-        let mut candidates = recent.query([(now - ACTIVE_TTL) * 1000, MAX_CANDIDATES as i64])?;
+        let mut candidates = recent.query([
+            (now - ACTIVE_TTL) * 1000,
+            (now + 60) * 1000,
+            MAX_CANDIDATES as i64,
+        ])?;
         let mut entries = Vec::new();
         while let Some(row) = candidates.next()? {
             let id: String = row.get(0)?;
@@ -122,6 +129,7 @@ impl History {
                 continue;
             }
             let updated = row.get::<_, i64>(1)? / 1000;
+            let activity = row.get::<_, Option<i64>>(2)?.map(|ms| ms / 1000);
             let turn = latest
                 .query_row([&id], |row| {
                     Ok((
@@ -131,10 +139,28 @@ impl History {
                     ))
                 })
                 .optional()?;
+            // 새 사용자 활동이 마지막 턴보다 늦을 때만 보완합니다. 스트리밍의 파일 갱신이나
+            // 이름 변경은 새 턴이 아닙니다. 초 단위 기록의 반올림 오차는 허용합니다.
+            let recorded = turn
+                .as_ref()
+                .and_then(|(_, start, end)| (*end).or_else(|| start.map(|s| s.saturating_add(1))));
+            let lookup = activity
+                .filter(|&time| {
+                    time > 0
+                        && time <= updated + 1
+                        && time <= now + 60
+                        && recorded.is_none_or(|stamp| time > stamp)
+                        && crate::codex::valid_thread_id(&id)
+                })
+                .map(|activity| Key {
+                    id: id.clone(),
+                    activity,
+                });
             let (kind, at) = match turn
                 .as_ref()
                 .map(|(s, start, end)| (s.as_str(), *start, *end))
             {
+                _ if lookup.is_some() => (SessionKind::Checking, updated),
                 Some(("inProgress", Some(start), None)) if start <= now + 60 => {
                     (SessionKind::Running, updated.max(start))
                 }
@@ -143,7 +169,7 @@ impl History {
                 Some(("failed", _, Some(end))) => (SessionKind::Failed, end),
                 _ => continue,
             };
-            if kind != SessionKind::Running
+            if !matches!(kind, SessionKind::Running | SessionKind::Checking)
                 && (!options.recent || now.saturating_sub(at) > super::RECENT_TTL)
             {
                 continue;
@@ -178,6 +204,7 @@ impl History {
                 None
             };
             entries.push(Entry {
+                lookup,
                 kind,
                 at,
                 name,

@@ -1,5 +1,6 @@
-//! 로컬 데스크톱의 최근 턴만 읽는 선택 기능입니다. 한도 폴러 및 프로필과 독립입니다.
+//! 로컬 데스크톱의 최근 턴만 읽고 기록이 뒤처진 경우만 별도로 확인합니다.
 mod history;
+mod recheck;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -16,6 +17,8 @@ const RECENT_TTL: i64 = 15 * 60;
 pub enum SessionKind {
     /// 종료가 아직 기록되지 않은 최근 작업입니다.
     Running,
+    /// 최신 활동에 해당하는 종료 또는 진행 여부를 아직 확인할 수 없습니다.
+    Checking,
     /// 정상 종료됐습니다.
     Completed,
     /// 오류로 끝났습니다.
@@ -87,6 +90,7 @@ struct Project {
 }
 
 struct Entry {
+    lookup: Option<recheck::Key>,
     kind: SessionKind,
     at: i64,
     name: String,
@@ -125,7 +129,7 @@ fn panel(items: &[Entry], options: SessionOptions, language: Language, now: i64)
         .filter(|row| {
             let age = now.saturating_sub(row.at);
             age >= -60
-                && if row.kind == SessionKind::Running {
+                && if matches!(row.kind, SessionKind::Running | SessionKind::Checking) {
                     age <= ACTIVE_TTL
                 } else {
                     options.recent && age <= RECENT_TTL
@@ -139,7 +143,15 @@ fn panel(items: &[Entry], options: SessionOptions, language: Language, now: i64)
         .count();
     visible.sort_by_key(|item| {
         (
-            !options.latest_first && item.kind != SessionKind::Running,
+            if options.latest_first {
+                0
+            } else {
+                match item.kind {
+                    SessionKind::Running => 0,
+                    SessionKind::Checking => 1,
+                    _ => 2,
+                }
+            },
             Reverse(item.at),
         )
     });

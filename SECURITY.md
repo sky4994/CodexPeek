@@ -42,7 +42,11 @@ GitHub 비공개 취약점 신고를 사용할 수 있으면 해당 기능을 �
   Name display requires a second opt-in. It uses explicit session names and, for project labels,
   project IDs, local directory associations and registered roots. Names may reveal private
   information to anyone viewing the screen or using an accessibility tool.
-  Session data is not written to settings, history or diagnostics or sent to a server.
+  When a newer activity has no matching local turn, CodexPeek passes the affected
+  thread IDs to the local Codex app-server over stdio. It requests only the latest
+  turn per session (`thread/turns/list`, `limit=1`, `itemsView=notLoaded`) and retains
+  status and timestamps in memory. CodexPeek does not persist session data to
+  settings, history or diagnostics or send it to a remote service.
   The worker does not install hooks, submit tasks, resume conversations or change Codex settings.
   Selection of a usage profile does not change which system sessions appear.
 - When usage forecasting is enabled, a separate `%APPDATA%\CodexPeek\usage-history.json`
@@ -125,6 +129,15 @@ The complete storage layout, migration policy, and at-rest limitations are docum
   로그인을 바꾸지 않으며 프로필을 자동 선택·순환하지 않습니다.
 - 진단은 설정됨·정상·로그인 필요·요청 실패 같은 제한된 집계 개수만 노출합니다. 표시명, 내부 ID,
   관리 경로, 계정 정보, 인증 파일 내용, 원본 RPC payload는 기록하지 않습니다.
+
+### 로컬 세션 상태
+
+- 기본값은 꺼짐입니다. 활성화하면 시스템 Codex 홈의 `state_5.sqlite`와
+  `thread_history_1.sqlite`를 읽기 전용으로 엽니다. 최신 사용자 활동에 해당하는 작업 기록이
+  뒤처진 세션만 로컬 Codex app-server의 표준 입출력으로 ID를 전달하여 재확인합니다.
+  `thread/turns/list`로 최신 작업 1개를 본문 항목 없이 요청하며 상태와 시각만 반영합니다.
+  세션 정보는 메모리에서만 처리하고 설정·기록·진단 파일에 저장하거나 외부로 전송하지 않습니다.
+  별도 이름 표시 옵션을 켜면 세션명과 프로젝트명이 화면이나 접근성 도구에 노출될 수 있습니다.
 
 ### 로컬 사용량 소진 예측 기록
 

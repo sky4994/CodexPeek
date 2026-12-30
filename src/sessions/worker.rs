@@ -1,4 +1,10 @@
-use super::{history::History, panel, Language, SessionOptions, SessionPanel};
+use super::{
+    history::History,
+    panel,
+    recheck::{Key, Rechecks},
+    Language, SessionOptions, SessionPanel,
+};
+use crate::codex::{AppServerUsageProvider, OperationCancellation};
 use std::{
     path::PathBuf,
     sync::{
@@ -15,23 +21,37 @@ struct Request {
     options: SessionOptions,
     language: Language,
     cache: Cache,
+    cancellation: OperationCancellation,
 }
 
 #[derive(Default)]
 pub(crate) struct SessionMonitor {
+    provider: Arc<AppServerUsageProvider>,
+    cancellation: OperationCancellation,
     worker: Option<(Sender<Option<Request>>, JoinHandle<()>)>,
     cache: Option<Cache>,
 }
 
 impl SessionMonitor {
-    pub(crate) fn new(options: SessionOptions, language: Language) -> Self {
-        let mut monitor = Self::default();
+    pub(crate) fn new(
+        options: SessionOptions,
+        language: Language,
+        provider: Arc<AppServerUsageProvider>,
+    ) -> Self {
+        let mut monitor = Self {
+            provider,
+            worker: None,
+            cache: None,
+            cancellation: OperationCancellation::default(),
+        };
         monitor.configure(options, language);
         monitor
     }
 
     /// 최초 활성화 전에는 스레드를 만들지 않습니다. 설정별 캐시를 분리하여 이름 숨김을 즉시 반영합니다.
     pub(crate) fn configure(&mut self, options: SessionOptions, language: Language) {
+        self.cancellation.cancel();
+        self.cancellation = OperationCancellation::default();
         self.cache = None;
         if !options.enabled {
             if let Some((sender, _)) = &self.worker {
@@ -43,9 +63,10 @@ impl SessionMonitor {
         self.cache = Some(cache.clone());
         if self.worker.is_none() {
             let (sender, receiver) = mpsc::channel();
+            let provider = self.provider.clone();
             if let Ok(handle) = thread::Builder::new()
                 .name("peek-sessions".into())
-                .spawn(move || run(receiver, codex_home()))
+                .spawn(move || run(receiver, codex_home(), &provider))
             {
                 self.worker = Some((sender, handle));
             }
@@ -54,6 +75,7 @@ impl SessionMonitor {
             options,
             language,
             cache: cache.clone(),
+            cancellation: self.cancellation.clone(),
         };
         if self
             .worker
@@ -72,6 +94,7 @@ impl SessionMonitor {
     }
 
     pub(crate) fn stop(&mut self) {
+        self.cancellation.cancel();
         self.cache = None;
         if let Some((sender, handle)) = self.worker.take() {
             drop(sender);
@@ -101,21 +124,42 @@ fn codex_home() -> Option<PathBuf> {
 }
 
 /// 두 DB를 워커에서만 소유합니다. 비활성화되면 연결을 닫고 타이머 없이 다음 설정을 기다립니다.
-fn run(receiver: Receiver<Option<Request>>, home: Option<PathBuf>) {
+fn run(
+    receiver: Receiver<Option<Request>>,
+    home: Option<PathBuf>,
+    provider: &AppServerUsageProvider,
+) {
     let mut next = receiver.recv();
+    let mut checks = Rechecks::default();
     while let Ok(command) = next {
         let Some(request) = receiver.try_iter().last().unwrap_or(command) else {
+            checks = Rechecks::default();
             next = receiver.recv();
             continue;
         };
         let mut history = None;
         loop {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
-            let ready = refresh(&mut history, &request, now, home.as_deref());
-            let seconds = if ready { 2 } else { 15 };
+            let due = refresh(
+                &mut history,
+                &mut checks,
+                &request,
+                unix_now(),
+                home.as_deref(),
+            );
+            let seconds = match due {
+                Some(keys) if !keys.is_empty() && !request.cancellation.is_cancelled() => {
+                    let ids = keys.iter().map(|key| key.id.clone()).collect();
+                    let result = provider.latest_turns(ids, request.cancellation.clone());
+                    if !request.cancellation.is_cancelled() {
+                        checks.record(keys, result, unix_now());
+                        // 재조회 중 바뀐 DB를 다시 확인한 뒤에만 결과를 게시합니다.
+                        continue;
+                    }
+                    0
+                }
+                Some(_) => 2,
+                None => 15,
+            };
             match receiver.recv_timeout(Duration::from_secs(seconds)) {
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -128,22 +172,31 @@ fn run(receiver: Receiver<Option<Request>>, home: Option<PathBuf>) {
     }
 }
 
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
 fn refresh(
     history: &mut Option<History>,
+    checks: &mut Rechecks,
     request: &Request,
     now: i64,
     home: Option<&std::path::Path>,
-) -> bool {
+) -> Option<Vec<Key>> {
     if history.is_none() {
         *history = home.and_then(|path| History::open(path).ok());
     }
     if let Some(db) = history.as_mut() {
         if db.update(request.options, now).is_ok() {
+            let due = checks.prepare(&mut db.entries, now);
             publish(
                 &request.cache,
                 panel(&db.entries, request.options, request.language, now),
             );
-            return true;
+            return Some(due);
         }
     }
     *history = None;
@@ -151,7 +204,7 @@ fn refresh(
         &request.cache,
         SessionPanel::pending(request.language, false),
     );
-    false
+    None
 }
 
 #[cfg(test)]
@@ -159,7 +212,8 @@ mod tests {
     use super::*;
     #[test]
     fn disabled_start_does_not_create_a_worker_or_open_a_db() {
-        let monitor = SessionMonitor::new(SessionOptions::default(), Language::Korean);
+        let monitor =
+            SessionMonitor::new(SessionOptions::default(), Language::Korean, Arc::default());
         assert!(monitor.snapshot().is_none());
         assert!(monitor.worker.is_none());
     }
@@ -178,12 +232,22 @@ mod tests {
             options,
             language: lang,
             cache: cache.clone(),
+            cancellation: OperationCancellation::default(),
         };
         let mut history = None;
-        assert!(!refresh(&mut history, &request, 10000, None));
+        assert!(refresh(
+            &mut history,
+            &mut Rechecks::default(),
+            &request,
+            10000,
+            None
+        )
+        .is_none());
         let mut monitor = SessionMonitor {
             cache: Some(cache),
             worker: None,
+            provider: Arc::default(),
+            cancellation: OperationCancellation::default(),
         };
         assert_eq!(
             *monitor.snapshot().unwrap(),

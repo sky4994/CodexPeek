@@ -87,6 +87,13 @@ for 15 minutes if enabled. A task waiting for input or approval can still appear
 An abrupt exit may leave a stale record. Counts are local to this PC, independent of the
 selected usage profile. No hooks are installed. See [data handling](SECURITY.md#data-handling--데이터-처리).
 
+When a newer user activity timestamp has no matching turn in local history, the worker
+asks the local Codex CLI for the latest turn status of just those sessions. It batches up
+to four sessions, gives usage polling priority and caches confirmed endings. **Checking**
+means the latest status is uncertain. For example, a separate CLI can report an interruption
+with no end time for a task still running in the desktop app. These rows do not count
+toward the active badge. A normal database update without a new turn triggers no lookup.
+
 The database schema is internal to Codex. If it is unavailable, locked or incompatible,
 the session section can show an unavailable state and retry while normal usage polling continues.
 Disabling monitoring releases both connections and stops the timer. New session and tooltip
