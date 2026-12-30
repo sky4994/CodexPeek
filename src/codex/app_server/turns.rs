@@ -196,6 +196,23 @@ mod tests {
         );
         assert!(!format!("{results:?}").contains("omit"));
         assert_eq!(transport.requests().len(), 4);
+        let methods: Vec<_> = transport
+            .requests()
+            .iter()
+            .map(|line| {
+                let sent: serde_json::Value = serde_json::from_str(line).unwrap();
+                sent["method"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "initialized",
+                "thread/turns/list",
+                "thread/turns/list"
+            ]
+        );
         for (index, id) in ids.iter().enumerate() {
             let sent: serde_json::Value =
                 serde_json::from_str(&transport.requests()[index + 2]).unwrap();

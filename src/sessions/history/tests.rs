@@ -155,9 +155,9 @@ fn only_new_turns_missing_from_history_need_a_recheck() {
     let missing = db
         .entries
         .iter()
-        .filter_map(|e| e.lookup.as_ref().map(|k| k.activity))
+        .filter_map(|e| e.lookup.as_ref().map(|k| k.activity_ms))
         .collect::<Vec<_>>();
-    assert_eq!(missing, [9998, 9997]);
+    assert_eq!(missing, [9_998_000, 9_997_000]);
     let view = super::super::panel(&db.entries, private, Language::Korean, 10000);
     assert_eq!(view.badge.as_deref(), Some("진행 1"));
     assert_eq!(view.lines.len(), 3);
@@ -254,6 +254,25 @@ fn reverted_thread_uses_current_rollout_for_turns_only() {
     db.update(options(), 10002).unwrap();
     assert_eq!(db.entries[0].kind, SessionKind::Checking);
     assert_eq!(db.entries[0].lookup.as_ref().unwrap().id, id);
+    let missing = db.entries[0].lookup.clone();
+    let another = next.replace("0000cc.jsonl", "0000dd.jsonl");
+    state
+        .execute(
+            "UPDATE threads SET rollout_path=?1 WHERE id=?2",
+            [&another, id],
+        )
+        .unwrap();
+    db.update(options(), 10002).unwrap();
+    assert!(db.entries[0].lookup.is_some() && db.entries[0].lookup != missing);
+    let previous = db.entries[0].lookup.clone();
+    state
+        .execute(
+            "UPDATE threads SET recency_at_ms=recency_at_ms+1 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    db.update(options(), 10002).unwrap();
+    assert!(db.entries[0].lookup.is_some() && db.entries[0].lookup != previous);
     // Older schemas can provide the rollout path without the activity timestamp.
     state
         .execute_batch("ALTER TABLE threads DROP COLUMN recency_at_ms")

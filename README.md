@@ -91,6 +91,12 @@ After a conversation is reverted, Codex may store new turns under a separate rol
 The worker uses the ID in the indexed filename to find the current turn. It keeps the
 original conversation ID for session names, projects and CLI requests.
 
+Session monitoring never submits a prompt or starts a model turn. Its only CLI query
+after initialization is `thread/turns/list` for one turn per session without message items.
+After two consecutive failed checks, the worker waits for a session update before
+retrying. A missing or unsupported CLI pauses all session rechecks for five minutes.
+Local status checks continue during that pause.
+
 When a newer user activity timestamp has no matching turn in local history, the worker
 asks the local Codex CLI for the latest turn status of just those sessions. It batches up
 to four sessions, gives usage polling priority and caches confirmed endings. A follow-up

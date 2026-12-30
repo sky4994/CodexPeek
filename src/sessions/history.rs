@@ -174,7 +174,6 @@ impl History {
             }
             let updated = row.get::<_, i64>(1)? / 1000;
             let activity_ms = row.get::<_, Option<i64>>(2)?;
-            let activity = activity_ms.map(|ms| ms / 1000);
             // 기록 DB에서만 별도 ID를 사용합니다. 이름·프로젝트와 CLI는 대화 ID를 유지합니다.
             let segment = row
                 .get_ref(3)?
@@ -197,22 +196,16 @@ impl History {
             let recorded = turn
                 .as_ref()
                 .and_then(|(_, start, end)| (*end).or_else(|| start.map(|s| s.saturating_add(1))));
-            let mut lookup = activity
-                .filter(|&time| {
-                    time > 0
-                        && time <= updated + 1
-                        && time <= now + 60
-                        && recorded.is_none_or(|stamp| time > stamp)
-                        && crate::codex::valid_thread_id(&id)
-                })
-                .map(|activity| Key {
-                    id: id.clone(),
-                    activity,
-                });
-            if lookup.is_some()
-                && matches!(turn.as_ref(), Some((s,Some(_),None)) if s=="inProgress")
-            {
-                if let (Some(stmt), Some(activity_ms)) = (follow_up.as_mut(), activity_ms) {
+            let mut unmatched = activity_ms.filter(|&ms| {
+                let time = ms / 1000;
+                time > 0
+                    && time <= updated + 1
+                    && time <= now + 60
+                    && recorded.is_none_or(|stamp| time > stamp)
+                    && crate::codex::valid_thread_id(&id)
+            });
+            if matches!(turn.as_ref(), Some((s,Some(_),None)) if s=="inProgress") {
+                if let (Some(stmt), Some(activity_ms)) = (follow_up.as_mut(), unmatched) {
                     let same_turn = stmt
                         .query_row([history_id], |r| {
                             Ok(r.get::<_, Option<bool>>(1)? == Some(true)
@@ -221,10 +214,15 @@ impl History {
                         })
                         .optional()?;
                     if same_turn == Some(true) {
-                        lookup = None;
+                        unmatched = None;
                     }
                 }
             }
+            let lookup = unmatched.map(|activity_ms| Key {
+                id: id.clone(),
+                segment,
+                activity_ms,
+            });
             let (kind, at) = match turn
                 .as_ref()
                 .map(|(s, start, end)| (s.as_str(), *start, *end))
