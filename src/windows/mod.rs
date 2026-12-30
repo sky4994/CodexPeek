@@ -584,6 +584,9 @@ pub struct ConsumptionPaceView {
     pub summary: String,
     /// 준비된 측정치의 관측량과 초기화 시 예상 결과입니다.
     pub detail: Option<String>,
+    /// 팝업에서 독립적으로 선택할 관측 기준, 시간당 사용량, 초기화 시점 예측입니다.
+    /// 측정이 끝나지 않았거나 짧은 표현을 지원하지 않는 언어에는 없습니다.
+    pub compact: Option<(String, String, String)>,
 }
 
 /// Windows UI가 렌더링하는 불변 상태 복사본입니다.

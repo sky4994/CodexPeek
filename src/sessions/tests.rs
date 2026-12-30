@@ -36,7 +36,9 @@ fn select_before_grouping_and_do_not_merge_same_named_projects() {
     assert_eq!(p.badge.as_deref(), Some("진행 5"));
     assert_eq!(p.lines.len(), 4);
     assert_eq!(p.lines[0].kind, None);
-    assert_eq!(p.lines[0].label, "Team");
+    assert_eq!(p.lines[0].label, "Team 2개");
+    assert_eq!(p.more, "3개 더 있음");
+    assert!(p.plain_text().contains("이 PC의 세션 6개 · 3개 더 있음"));
     assert!(p.lines[1].nested && p.lines[2].nested);
     assert_eq!(p.lines[3].label, "Team · remote");
     let options = SessionOptions {
@@ -48,6 +50,60 @@ fn select_before_grouping_and_do_not_merge_same_named_projects() {
     let p = panel(&items, options, Language::English, 100);
     assert_eq!(p.lines[0].label, "Team · recent");
     assert_eq!(p.lines[1].label, "Team · edit");
+}
+
+#[test]
+fn uncertain_rows_show_activity_age_without_inflating_the_badge() {
+    let rows = [row(SessionKind::Checking, 1000, "Task", None)];
+    for (age, status, elapsed) in [
+        (-1, "최근 활동", "방금"),
+        (4, "최근 활동", "방금"),
+        (5, "최근 활동", "5초 전"),
+        (59, "최근 활동", "59초 전"),
+        (60, "최근 활동", "1분 전"),
+        (299, "최근 활동", "4분 전"),
+        (300, "상태 미확인", "5분 전"),
+        (1800, "상태 미확인", "30분 전"),
+    ] {
+        let view = panel(&rows, named(), Language::Korean, 1000 + age);
+        assert_eq!(view.lines[0].status, status);
+        assert_eq!(view.lines[0].elapsed, elapsed);
+        assert!(view.badge.is_none());
+        assert!(view
+            .plain_text()
+            .ends_with(&format!("{status} · {elapsed}")));
+    }
+    assert!(panel(&rows, named(), Language::Korean, 2801)
+        .lines
+        .is_empty());
+    assert!(panel(&rows, named(), Language::English, 1059)
+        .plain_text()
+        .ends_with("Updated · 59s ago"));
+    assert!(panel(&rows, named(), Language::English, 1300)
+        .plain_text()
+        .ends_with("Unknown · 5m ago"));
+}
+
+#[test]
+fn old_unconfirmed_work_does_not_displace_fresh_results() {
+    use SessionKind::*;
+    let rows = [
+        row(Running, 920, "run", None),
+        row(Checking, 600, "unknown", None),
+        row(Completed, 999, "done", None),
+        row(Checking, 941, "recent", None),
+    ];
+    let view = panel(&rows, named(), Language::Korean, 1000);
+    assert_eq!(view.badge.as_deref(), Some("진행 1"));
+    assert_eq!(
+        view.lines
+            .iter()
+            .map(|line| line.status.as_str())
+            .collect::<Vec<_>>(),
+        ["진행 중", "최근 활동", "완료"]
+    );
+    assert_eq!(view.lines[0].elapsed, "1분 전");
+    assert_eq!(view.lines[2].elapsed, "방금");
 }
 
 #[test]

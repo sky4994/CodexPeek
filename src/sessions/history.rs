@@ -103,6 +103,14 @@ impl History {
         let mut latest = self.turns.prepare(
             "SELECT status,started_at,completed_at FROM thread_turns INDEXED BY idx_thread_turns_page
              WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1")?;
+        // 같은 턴에 추가한 입력은 recency만 갱신합니다. 본문과 식별자를 반환하지 않고
+        // 마지막 입력이 현재 턴에 속하는지와 기록 시각만 대조합니다. 인덱스가 없으면 생략합니다.
+        let mut follow_up = self.turns.prepare(
+            "SELECT created_at_ms,turn_id=(SELECT turn_id FROM thread_turns INDEXED BY idx_thread_turns_page
+             WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1)
+             FROM thread_items INDEXED BY idx_thread_items_user_messages
+             WHERE thread_id=?1 AND item_type='userMessage' ORDER BY rollout_ordinal DESC LIMIT 1"
+        ).ok();
         let mut names = if options.names {
             self.state
                 .prepare("SELECT substr(name,1,96) FROM threads WHERE id=?1")
@@ -129,7 +137,8 @@ impl History {
                 continue;
             }
             let updated = row.get::<_, i64>(1)? / 1000;
-            let activity = row.get::<_, Option<i64>>(2)?.map(|ms| ms / 1000);
+            let activity_ms = row.get::<_, Option<i64>>(2)?;
+            let activity = activity_ms.map(|ms| ms / 1000);
             let turn = latest
                 .query_row([&id], |row| {
                     Ok((
@@ -144,7 +153,7 @@ impl History {
             let recorded = turn
                 .as_ref()
                 .and_then(|(_, start, end)| (*end).or_else(|| start.map(|s| s.saturating_add(1))));
-            let lookup = activity
+            let mut lookup = activity
                 .filter(|&time| {
                     time > 0
                         && time <= updated + 1
@@ -156,6 +165,22 @@ impl History {
                     id: id.clone(),
                     activity,
                 });
+            if lookup.is_some()
+                && matches!(turn.as_ref(), Some((s,Some(_),None)) if s=="inProgress")
+            {
+                if let (Some(stmt), Some(activity_ms)) = (follow_up.as_mut(), activity_ms) {
+                    let same_turn = stmt
+                        .query_row([&id], |r| {
+                            Ok(r.get::<_, Option<bool>>(1)? == Some(true)
+                                && r.get::<_, Option<i64>>(0)?
+                                    .is_some_and(|ms| ms.abs_diff(activity_ms) <= 1000))
+                        })
+                        .optional()?;
+                    if same_turn == Some(true) {
+                        lookup = None;
+                    }
+                }
+            }
             let (kind, at) = match turn
                 .as_ref()
                 .map(|(s, start, end)| (s.as_str(), *start, *end))

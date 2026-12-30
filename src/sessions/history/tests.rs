@@ -98,7 +98,7 @@ fn follows_wal_filters_sessions_and_never_writes() {
         ]
     );
     let view = super::super::panel(&db.entries, options, Language::Korean, 10000);
-    assert_eq!(view.lines[0].label, "Studio");
+    assert_eq!(view.lines[0].label, "Studio 2개");
     assert_eq!(view.lines[2].label, "Check");
     assert!(view.lines[2].nested);
     assert!(db.state.execute("DELETE FROM threads", []).is_err());
@@ -160,7 +160,8 @@ fn only_new_turns_missing_from_history_need_a_recheck() {
     let view = super::super::panel(&db.entries, private, Language::Korean, 10000);
     assert_eq!(view.badge.as_deref(), Some("진행 1"));
     assert_eq!(view.lines.len(), 3);
-    assert_eq!(view.lines[1].status, "확인 중");
+    assert_eq!(view.lines[1].status, "최근 활동");
+    assert_eq!(view.lines[1].elapsed, "방금");
     turns
         .execute_batch(
             "INSERT INTO thread_turns VALUES
@@ -171,6 +172,48 @@ fn only_new_turns_missing_from_history_need_a_recheck() {
     db.update(private, 10002).unwrap();
     assert_eq!(db.entries.len(), 2);
     assert!(db.entries.iter().all(|e| e.lookup.is_none()));
+}
+
+#[test]
+fn follow_up_input_on_the_open_turn_keeps_verified_progress() {
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    let key = "00000000-0000-4000-8000-0000000000aa";
+    state
+        .execute(
+            "UPDATE threads SET id=?1, recency_at_ms=9995000 WHERE id='a'",
+            [key],
+        )
+        .unwrap();
+    turns.execute_batch("
+        ALTER TABLE thread_turns ADD COLUMN turn_id TEXT;
+        CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_type TEXT,rollout_ordinal INTEGER,created_at_ms INTEGER);
+        CREATE INDEX idx_thread_items_user_messages ON thread_items(thread_id,rollout_ordinal) WHERE item_type='userMessage';
+    ").unwrap();
+    turns.execute("UPDATE thread_turns SET thread_id=?1, turn_id='live' WHERE thread_id='a' AND rollout_ordinal=2",[key]).unwrap();
+    turns
+        .execute(
+            "INSERT INTO thread_items VALUES(?1,'live','userMessage',10,9995460)",
+            [key],
+        )
+        .unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    db.update(options(), 10001).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Running);
+    assert!(db.entries[0].lookup.is_none());
+    turns
+        .execute("UPDATE thread_items SET turn_id='other'", [])
+        .unwrap();
+    db.update(options(), 10002).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
+    turns
+        .execute(
+            "UPDATE thread_items SET turn_id='live',created_at_ms=9990000",
+            [],
+        )
+        .unwrap();
+    db.update(options(), 10003).unwrap();
+    assert!(db.entries[0].lookup.is_some());
 }
 
 #[test]

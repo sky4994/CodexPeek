@@ -2987,6 +2987,7 @@ mod tests {
         let mut view = crate::windows::popup::tests::ready_view();
         let panel = crate::SessionPanel {
             heading: "Test".into(),
+            more: String::new(),
             badge: Some("2 active".into()),
             lines: Vec::new(),
         };
@@ -3039,6 +3040,7 @@ mod tests {
                 let before = draw(&view);
                 view.sessions = Some(std::sync::Arc::new(crate::SessionPanel {
                     heading: String::new(),
+                    more: String::new(),
                     badge: Some("진행 2".into()),
                     lines: Vec::new(),
                 }));

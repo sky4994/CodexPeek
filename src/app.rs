@@ -1833,6 +1833,7 @@ fn consumption_pace_view(
             state: ConsumptionPaceState::Disabled,
             summary: localized_text(LocalizationKey::UsagePaceDisabled, language).to_owned(),
             detail: None,
+            compact: None,
         };
     }
 
@@ -1847,6 +1848,7 @@ fn consumption_pace_view(
             summary: localized_text(LocalizationKey::UsageForecastInsufficientActivity, language)
                 .to_owned(),
             detail: None,
+            compact: None,
         },
         Some(ConsumptionPaceAssessment::Ready(metrics)) => {
             let (state, key) = match metrics.level {
@@ -1863,33 +1865,39 @@ fn consumption_pace_view(
                 }
             };
             let duration = pace_duration_text(metrics.observation_span, language);
+            let rate = compact_decimal(metrics.hourly_rate, language);
+            let remaining = compact_decimal(metrics.expected_remaining_percent_at_reset, language);
+            let fast = metrics.level == ConsumptionPaceLevel::Fast;
             let recent = localized_text(LocalizationKey::UsagePaceRecentActivity, language)
                 .replace("{duration}", &duration)
                 .replace("{rise}", &compact_decimal(metrics.total_rise, language))
-                .replace("{rate}", &compact_decimal(metrics.hourly_rate, language));
-            let outcome = if metrics.level == ConsumptionPaceLevel::Fast {
+                .replace("{rate}", &rate);
+            let outcome = if fast {
                 localized_text(LocalizationKey::UsagePaceBeforeReset, language).to_owned()
             } else {
-                localized_text(LocalizationKey::UsagePaceExpectedRemaining, language).replace(
-                    "{percent}",
-                    &compact_decimal(metrics.expected_remaining_percent_at_reset, language),
-                )
+                localized_text(LocalizationKey::UsagePaceExpectedRemaining, language)
+                    .replace("{percent}", &remaining)
             };
             ConsumptionPaceView {
                 state,
                 summary: localized_text(key, language).to_owned(),
                 detail: Some(format!("{recent}\n{outcome}")),
+                compact: crate::localization::compact_pace_text(
+                    language, &duration, &rate, &remaining, fast,
+                ),
             }
         }
         Some(ConsumptionPaceAssessment::Unavailable) => ConsumptionPaceView {
             state: ConsumptionPaceState::Unavailable,
             summary: localized_text(LocalizationKey::UsagePaceUnavailable, language).to_owned(),
             detail: None,
+            compact: None,
         },
         Some(ConsumptionPaceAssessment::Exhausted) => ConsumptionPaceView {
             state: ConsumptionPaceState::Exhausted,
             summary: localized_text(LocalizationKey::UsageForecastExhausted, language).to_owned(),
             detail: None,
+            compact: None,
         },
     }
 }
@@ -1924,6 +1932,7 @@ fn measuring_pace_view(
         state: ConsumptionPaceState::Measuring,
         summary,
         detail: None,
+        compact: None,
     }
 }
 
@@ -3982,6 +3991,14 @@ mod tests {
         );
 
         assert_eq!(view.state, ConsumptionPaceState::Comfortable);
+        assert_eq!(
+            view.compact,
+            Some((
+                "최근 2시간 기준".into(),
+                "시간당 1.5% 사용".into(),
+                "초기화 시 42% 남을 전망".into(),
+            ))
+        );
         assert_eq!(view.summary, "소비 속도: 여유");
         assert_eq!(
             view.detail.as_deref(),
@@ -4027,6 +4044,9 @@ mod tests {
         );
         assert_eq!(exhausted.state, ConsumptionPaceState::Exhausted);
         assert_eq!(exhausted.summary, "한도 소진됨");
+        for view in [measuring, unavailable, disabled, exhausted] {
+            assert!(view.compact.is_none());
+        }
     }
 
     #[test]
@@ -4054,6 +4074,7 @@ mod tests {
     fn pace_tooltip_omits_primary_only_forecast() {
         let pace = ConsumptionPaceView {
             state: ConsumptionPaceState::Comfortable,
+            compact: None,
             summary: "Usage pace: Comfortable".to_owned(),
             detail: Some(
                 "Used 3% over the last 2 hours · about 1.5% per hour\n\

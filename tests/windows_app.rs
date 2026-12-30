@@ -85,6 +85,7 @@ fn measuring_pace_view() -> ConsumptionPaceView {
         state: ConsumptionPaceState::Measuring,
         summary: String::new(),
         detail: None,
+        compact: None,
     }
 }
 
@@ -117,6 +118,7 @@ fn taskbar_view(
             state: pace_state,
             summary: String::new(),
             detail: None,
+            compact: None,
         },
         daily_usage: Vec::new(),
         daily_token_usage: Vec::new(),

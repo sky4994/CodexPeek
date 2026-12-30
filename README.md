@@ -89,10 +89,15 @@ selected usage profile. No hooks are installed. See [data handling](SECURITY.md#
 
 When a newer user activity timestamp has no matching turn in local history, the worker
 asks the local Codex CLI for the latest turn status of just those sessions. It batches up
-to four sessions, gives usage polling priority and caches confirmed endings. **Checking**
-means the latest status is uncertain. For example, a separate CLI can report an interruption
-with no end time for a task still running in the desktop app. These rows do not count
-toward the active badge. A normal database update without a new turn triggers no lookup.
+to four sessions, gives usage polling priority and caches confirmed endings. A follow-up
+message attached to the current running turn keeps its status. If a separate CLI reports
+an interruption with no end time, the actual state is uncertain. The tooltip shows
+**Updated** for the first five minutes after the last update and **Unknown** thereafter.
+Neither label counts toward the active badge. Elapsed time describes the latest update
+or confirmed end, not how long the task has been running.
+
+The tooltip shows a status icon and elapsed time for each session. The two limits share
+one row when space permits. Pace and token totals follow the selected tooltip options.
 
 The database schema is internal to Codex. If it is unavailable, locked or incompatible,
 the session section can show an unavailable state and retry while normal usage polling continues.
