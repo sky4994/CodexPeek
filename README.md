@@ -87,6 +87,10 @@ for 15 minutes if enabled. A task waiting for input or approval can still appear
 An abrupt exit may leave a stale record. Counts are local to this PC, independent of the
 selected usage profile. No hooks are installed. See [data handling](SECURITY.md#data-handling--데이터-처리).
 
+After a conversation is reverted, Codex may store new turns under a separate rollout ID.
+The worker uses the ID in the indexed filename to find the current turn. It keeps the
+original conversation ID for session names, projects and CLI requests.
+
 When a newer user activity timestamp has no matching turn in local history, the worker
 asks the local Codex CLI for the latest turn status of just those sessions. It batches up
 to four sessions, gives usage polling priority and caches confirmed endings. A follow-up

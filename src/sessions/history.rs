@@ -56,6 +56,31 @@ fn label(raw: &str) -> String {
         .to_owned()
 }
 
+/// 되돌린 대화의 파일명은 rollout-날짜T시각-대화ID_기록ID.jsonl입니다.
+/// DB에 있는 이름만 해석합니다. 경로를 열거나 다른 대화의 기록 ID를 사용하지 않습니다.
+fn reverted_rollout_id<'a>(thread: &str, path: &'a str) -> Option<&'a str> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let name = name.strip_suffix(".zst").unwrap_or(name);
+    let core = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let (stamp, ids) = core.split_at_checked(20)?;
+    let (owner, segment) = ids.split_once('_')?;
+    let valid_stamp = stamp
+        .bytes()
+        .zip(b"0000-00-00T00-00-00-")
+        .all(|(b, &mask)| {
+            if mask == b'0' {
+                b.is_ascii_digit()
+            } else {
+                b == mask
+            }
+        });
+    (valid_stamp
+        && owner.eq_ignore_ascii_case(thread)
+        && crate::codex::valid_thread_id(owner)
+        && crate::codex::valid_thread_id(segment))
+    .then_some(segment)
+}
+
 impl History {
     pub(super) fn open(home: &Path) -> Result<Self> {
         Ok(Self {
@@ -91,14 +116,25 @@ impl History {
         } else {
             vec![]
         };
-        let recent_sql = "SELECT id,updated_at_ms,recency_at_ms FROM threads INDEXED BY idx_threads_updated_at_ms
+        // 가장 긴 표준 파일명(.jsonl.zst 포함) 111자와 바로 앞 경계만 있으면 됩니다.
+        let recent_sql = "SELECT id,updated_at_ms,recency_at_ms,substr(rollout_path,-112)
+             FROM threads INDEXED BY idx_threads_updated_at_ms
              WHERE archived=0 AND updated_at_ms BETWEEN ?1 AND ?2 AND source='vscode' AND thread_source='user'
              AND agent_path IS NULL AND attached_thread_parent_id IS NULL
              ORDER BY updated_at_ms DESC,id DESC LIMIT ?3";
         // 예전 스키마에서는 이름 변경 등도 포함하는 updated_at만으로 재조회를 추측하지 않습니다.
         let mut recent = self.state.prepare(recent_sql).or_else(|_| {
-            self.state
-                .prepare(&recent_sql.replace("recency_at_ms", "NULL"))
+            let mut column = self
+                .state
+                .prepare("SELECT 1 FROM pragma_table_info('threads') WHERE name=?1")?;
+            let mut legacy = recent_sql.to_owned();
+            if !column.exists(["recency_at_ms"])? {
+                legacy = legacy.replace("recency_at_ms", "NULL");
+            }
+            if !column.exists(["rollout_path"])? {
+                legacy = legacy.replace("substr(rollout_path,-112)", "NULL");
+            }
+            self.state.prepare(&legacy)
         })?;
         let mut latest = self.turns.prepare(
             "SELECT status,started_at,completed_at FROM thread_turns INDEXED BY idx_thread_turns_page
@@ -139,8 +175,16 @@ impl History {
             let updated = row.get::<_, i64>(1)? / 1000;
             let activity_ms = row.get::<_, Option<i64>>(2)?;
             let activity = activity_ms.map(|ms| ms / 1000);
+            // 기록 DB에서만 별도 ID를 사용합니다. 이름·프로젝트와 CLI는 대화 ID를 유지합니다.
+            let segment = row
+                .get_ref(3)?
+                .as_str()
+                .ok()
+                .and_then(|path| reverted_rollout_id(&id, path))
+                .map(str::to_ascii_lowercase);
+            let history_id = segment.as_deref().unwrap_or(&id);
             let turn = latest
-                .query_row([&id], |row| {
+                .query_row([history_id], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, Option<i64>>(1)?,
@@ -170,7 +214,7 @@ impl History {
             {
                 if let (Some(stmt), Some(activity_ms)) = (follow_up.as_mut(), activity_ms) {
                     let same_turn = stmt
-                        .query_row([&id], |r| {
+                        .query_row([history_id], |r| {
                             Ok(r.get::<_, Option<bool>>(1)? == Some(true)
                                 && r.get::<_, Option<i64>>(0)?
                                     .is_some_and(|ms| ms.abs_diff(activity_ms) <= 1000))

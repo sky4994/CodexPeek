@@ -37,7 +37,7 @@ fn databases(home: &Path) -> (Connection, Connection) {
         PRAGMA journal_mode=WAL;
         CREATE TABLE threads(id TEXT PRIMARY KEY,updated_at_ms INTEGER,archived INTEGER DEFAULT 0,
             source TEXT DEFAULT 'vscode',thread_source TEXT DEFAULT 'user', agent_path TEXT,attached_thread_parent_id TEXT,
-            project_id TEXT,cwd TEXT,name TEXT,recency_at_ms INTEGER);
+            project_id TEXT,cwd TEXT,name TEXT,recency_at_ms INTEGER,rollout_path TEXT);
         CREATE INDEX idx_threads_updated_at_ms ON threads(updated_at_ms DESC,id DESC);
         CREATE TABLE project_roots(project_id TEXT,path TEXT);
         CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT);
@@ -128,6 +128,7 @@ fn only_new_turns_missing_from_history_need_a_recheck() {
     state
         .execute_batch(
             "
+        ALTER TABLE threads DROP COLUMN rollout_path;
         UPDATE threads SET recency_at_ms=9990000 WHERE id='a';
         UPDATE threads SET recency_at_ms=9915000,updated_at_ms=10000000 WHERE id='b';
         UPDATE threads SET recency_at_ms=9998000,id='00000000-0000-4000-8000-00000000000c' WHERE id='c';
@@ -175,6 +176,99 @@ fn only_new_turns_missing_from_history_need_a_recheck() {
 }
 
 #[test]
+fn rollout_suffix_requires_a_canonical_name_owned_by_this_thread() {
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let segment = "00000000-0000-4000-8000-0000000000bb";
+    let prefix = "rollout-2026-12-17T03-04-05";
+    let name = format!("{prefix}-{id}_{segment}.jsonl");
+    assert_eq!(
+        reverted_rollout_id(id, &format!("/older/{name}.zst")),
+        Some(segment)
+    );
+    for other in [
+        format!("{prefix}-{id}.jsonl"),
+        format!("{prefix}-{segment}_{id}.jsonl"),
+        format!("{prefix}-{id}_not-an-id.jsonl"),
+        format!("{name}/other.jsonl"),
+        format!("{name}.bak"),
+        format!("prefix-{name}"),
+        name.replace("2026", "가1"),
+        name.replace("03-04", "03x04"),
+    ] {
+        assert_eq!(reverted_rollout_id(id, &other), None);
+    }
+}
+
+#[test]
+fn reverted_thread_uses_current_rollout_for_turns_only() {
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    let segment = "00000000-0000-4000-8000-0000000000bb";
+    let path =
+        format!(r"\\?\C:\old_files\sessions\rollout-2026-12-17T03-04-05-{id}_{segment}.jsonl");
+    state
+        .execute(
+            "UPDATE threads SET id=?1,rollout_path=?2,recency_at_ms=9990000 WHERE id='a'",
+            [id, &path],
+        )
+        .unwrap();
+    turns
+        .execute(
+            "UPDATE thread_turns SET thread_id=?1 WHERE thread_id='a' AND rollout_ordinal=1",
+            [id],
+        )
+        .unwrap();
+    turns
+        .execute(
+            "UPDATE thread_turns SET thread_id=?1 WHERE thread_id='a' AND rollout_ordinal=2",
+            [segment],
+        )
+        .unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    db.update(options(), 10000).unwrap();
+    let entry = &db.entries[0];
+    assert_eq!(entry.kind, SessionKind::Running);
+    assert!(entry.lookup.is_none());
+    assert_eq!(entry.name, "Setup");
+    assert_eq!(entry.project.as_ref().unwrap().label, "Studio");
+
+    turns
+        .execute(
+            "UPDATE thread_turns SET status='completed',completed_at=9998 WHERE thread_id=?1",
+            [segment],
+        )
+        .unwrap();
+    db.update(options(), 10001).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Completed);
+    assert_eq!(db.entries[0].at, 9998);
+
+    // A new segment has no turn yet. Never reuse the previous segment's completed turn.
+    let next = path.replace(segment, "00000000-0000-4000-8000-0000000000cc");
+    state
+        .execute(
+            "UPDATE threads SET rollout_path=?1 WHERE id=?2",
+            [&next, id],
+        )
+        .unwrap();
+    db.update(options(), 10002).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
+    assert_eq!(db.entries[0].lookup.as_ref().unwrap().id, id);
+    // Older schemas can provide the rollout path without the activity timestamp.
+    state
+        .execute_batch("ALTER TABLE threads DROP COLUMN recency_at_ms")
+        .unwrap();
+    state
+        .execute(
+            "UPDATE threads SET rollout_path=?1 WHERE id=?2",
+            [&path, id],
+        )
+        .unwrap();
+    db.update(options(), 10003).unwrap();
+    assert_eq!(db.entries[0].at, 9998);
+}
+
+#[test]
 fn follow_up_input_on_the_open_turn_keeps_verified_progress() {
     let home = Folder::new();
     let (state, turns) = databases(&home.0);
@@ -201,6 +295,17 @@ fn follow_up_input_on_the_open_turn_keeps_verified_progress() {
     db.update(options(), 10001).unwrap();
     assert_eq!(db.entries[0].kind, SessionKind::Running);
     assert!(db.entries[0].lookup.is_none());
+    let id = "00000000-0000-4000-8000-0000000000bb";
+    let path = format!("/sessions/rollout-2026-12-17T03-04-05-{id}_{key}.jsonl");
+    state
+        .execute(
+            "UPDATE threads SET id=?1,rollout_path=?2 WHERE id=?3",
+            [id, &path, key],
+        )
+        .unwrap();
+    db.update(options(), 10001).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Running);
+    assert!(db.entries[0].lookup.is_none());
     turns
         .execute("UPDATE thread_items SET turn_id='other'", [])
         .unwrap();
@@ -224,7 +329,7 @@ fn private_mode_uses_no_names_or_root_tables() {
         .execute_batch(
             "DROP TABLE project_roots; DROP TABLE projects;
         ALTER TABLE threads DROP COLUMN name; ALTER TABLE threads DROP COLUMN cwd;
-        ALTER TABLE threads DROP COLUMN recency_at_ms;",
+        ALTER TABLE threads DROP COLUMN recency_at_ms; ALTER TABLE threads DROP COLUMN rollout_path;",
         )
         .unwrap();
     let mut db = History::open(&home.0).unwrap();

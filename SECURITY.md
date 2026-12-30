@@ -38,6 +38,8 @@ GitHub 비공개 취약점 신고를 사용할 수 있으면 해당 기능을 �
 - Optional session monitoring is disabled by default. A dedicated worker opens
   `state_5.sqlite` and `thread_history_1.sqlite` under the inherited system Codex home
   in read-only mode. It uses thread identifiers transiently to correlate status and timestamps.
+  To identify a reverted conversation's current rollout, the worker checks up to 112 trailing
+  characters of the indexed rollout path. It never opens that path or stores it in logs.
   For a possible follow-up during a running turn, it compares the latest user input timestamp
   and turn association in the local index. This query reads no message content.
   It never queries prompts, first messages, previews, transcripts, error bodies or account IDs.
@@ -135,7 +137,9 @@ The complete storage layout, migration policy, and at-rest limitations are docum
 ### 로컬 세션 상태
 
 - 기본값은 꺼짐입니다. 활성화하면 시스템 Codex 홈의 `state_5.sqlite`와
-  `thread_history_1.sqlite`를 읽기 전용으로 엽니다. 최신 사용자 활동에 해당하는 작업 기록이
+  `thread_history_1.sqlite`를 읽기 전용으로 엽니다. 되돌린 대화의 현재 기록 ID를 찾기 위해
+  DB에 저장된 기록 경로의 끝부분을 최대 112자까지 확인합니다. 해당 경로의 파일을 열거나
+  경로를 로그에 남기지 않습니다. 최신 사용자 활동에 해당하는 작업 기록이
   뒤처진 세션만 로컬 Codex app-server의 표준 입출력으로 ID를 전달하여 재확인합니다.
   진행 중 추가 입력은 본문을 읽지 않고 로컬 색인에서 기록 시각과 동일 작업 여부만 확인합니다.
   `thread/turns/list`로 최신 작업 1개를 본문 항목 없이 요청하며 상태와 시각만 반영합니다.
