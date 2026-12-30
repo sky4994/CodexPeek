@@ -314,6 +314,37 @@ fn follow_up_input_on_the_open_turn_keeps_verified_progress() {
     db.update(options(), 10001).unwrap();
     assert_eq!(db.entries[0].kind, SessionKind::Running);
     assert!(db.entries[0].lookup.is_none());
+    // 추가 입력이 늦게 기록되는 방향만 허용한다. 실제 관측 지연과 양쪽 경계를 포함한다.
+    let mut checks = super::super::recheck::Rechecks::default();
+    for (delay, verified) in [
+        (-1001, false),
+        (-1000, true),
+        (250, true),
+        (1547, true),
+        (1739, true),
+        (37, true),
+        (49, true),
+        (2272, true),
+        (272, true),
+        (5000, true),
+        (5001, false),
+    ] {
+        turns
+            .execute(
+                "UPDATE thread_items SET created_at_ms=?1",
+                [9995000 + delay],
+            )
+            .unwrap();
+        db.update(options(), 10002).unwrap();
+        let due = checks.prepare(&mut db.entries, 10002);
+        let view = super::super::panel(&db.entries, options(), Language::Korean, 10002);
+        assert_eq!(db.entries[0].lookup.is_none(), verified, "{delay}");
+        assert_eq!(due.is_empty(), verified, "{delay}");
+        assert_eq!(view.badge.is_some(), verified, "{delay}");
+    }
+    turns
+        .execute("UPDATE thread_items SET created_at_ms=9997272", [])
+        .unwrap();
     let id = "00000000-0000-4000-8000-0000000000bb";
     let path = format!("/sessions/rollout-2026-12-17T03-04-05-{id}_{key}.jsonl");
     state
@@ -338,6 +369,18 @@ fn follow_up_input_on_the_open_turn_keeps_verified_progress() {
         .unwrap();
     db.update(options(), 10003).unwrap();
     assert!(db.entries[0].lookup.is_some());
+    // 이력이 따라오면 같은 활동의 미확인 상태를 해제한다.
+    turns
+        .execute("UPDATE thread_items SET created_at_ms=9997272", [])
+        .unwrap();
+    db.update(options(), 10004).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Running);
+    assert!(db.entries[0].lookup.is_none());
+    turns
+        .execute_batch("UPDATE thread_items SET turn_id=''; UPDATE thread_turns SET turn_id='';")
+        .unwrap();
+    db.update(options(), 10005).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
 }
 
 #[test]

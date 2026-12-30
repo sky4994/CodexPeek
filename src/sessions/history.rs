@@ -13,6 +13,9 @@ use std::{
 
 const MAX_CANDIDATES: usize = 64;
 const MAX_PROJECTS: usize = 128;
+// 앱의 활동 시각보다 오래된 입력은 이전과 같이 1초까지만 인정합니다.
+// 같은 진행 작업에 추가한 입력은 이력에 수 초 늦게 기록되기도 합니다.
+const FOLLOW_UP_DELAY_MS: std::ops::RangeInclusive<i64> = -1_000..=5_000;
 
 pub(super) struct History {
     state: Connection,
@@ -142,7 +145,7 @@ impl History {
         // 같은 턴에 추가한 입력은 recency만 갱신합니다. 본문과 식별자를 반환하지 않고
         // 마지막 입력이 현재 턴에 속하는지와 기록 시각만 대조합니다. 인덱스가 없으면 생략합니다.
         let mut follow_up = self.turns.prepare(
-            "SELECT created_at_ms,turn_id=(SELECT turn_id FROM thread_turns INDEXED BY idx_thread_turns_page
+            "SELECT created_at_ms,NULLIF(turn_id,'')=(SELECT turn_id FROM thread_turns INDEXED BY idx_thread_turns_page
              WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1)
              FROM thread_items INDEXED BY idx_thread_items_user_messages
              WHERE thread_id=?1 AND item_type='userMessage' ORDER BY rollout_ordinal DESC LIMIT 1"
@@ -204,19 +207,21 @@ impl History {
                     && recorded.is_none_or(|stamp| time > stamp)
                     && crate::codex::valid_thread_id(&id)
             });
-            if matches!(turn.as_ref(), Some((s,Some(_),None)) if s=="inProgress") {
-                if let (Some(stmt), Some(activity_ms)) = (follow_up.as_mut(), unmatched) {
-                    let same_turn = stmt
-                        .query_row([history_id], |r| {
-                            Ok(r.get::<_, Option<bool>>(1)? == Some(true)
-                                && r.get::<_, Option<i64>>(0)?
-                                    .is_some_and(|ms| ms.abs_diff(activity_ms) <= 1000))
-                        })
-                        .optional()?;
-                    if same_turn == Some(true) {
-                        unmatched = None;
-                    }
-                }
+            let follow_up_delay = match (turn.as_ref(), follow_up.as_mut(), unmatched) {
+                (Some((s, Some(_), None)), Some(stmt), Some(ms)) if s == "inProgress" => stmt
+                    .query_row([history_id], |r| {
+                        if r.get::<_, Option<bool>>(1)? != Some(true) {
+                            return Ok(None);
+                        }
+                        Ok(r.get::<_, Option<i64>>(0)?
+                            .and_then(|created| created.checked_sub(ms)))
+                    })
+                    .optional()?
+                    .flatten(),
+                _ => None,
+            };
+            if follow_up_delay.is_some_and(|delay| FOLLOW_UP_DELAY_MS.contains(&delay)) {
+                unmatched = None;
             }
             let lookup = unmatched.map(|activity_ms| Key {
                 id: id.clone(),

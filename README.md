@@ -100,7 +100,9 @@ Local status checks continue during that pause.
 When a newer user activity timestamp has no matching turn in local history, the worker
 asks the local Codex CLI for the latest turn status of just those sessions. It batches up
 to four sessions, gives usage polling priority and caches confirmed endings. A follow-up
-message attached to the current running turn keeps its status. If a separate CLI reports
+message keeps the running status when the local index links it to that turn and records
+the input between one second before and five seconds after the activity timestamp.
+Until the link is confirmed, the status may briefly be uncertain. If a separate CLI reports
 an interruption with no end time, the actual state is uncertain. The tooltip shows
 **Updated** for the first five minutes after the last update and **Unknown** thereafter.
 Neither label counts toward the active badge. Elapsed time describes the latest update
