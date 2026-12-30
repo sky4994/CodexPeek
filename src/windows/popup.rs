@@ -45,6 +45,7 @@ pub(crate) struct PopupPalette {
     pub(crate) selection: u32,
     pub(crate) border: u32,
     pub(crate) danger: u32,
+    pub(crate) success: u32,
 }
 
 /// 시스템 테마의 공통 지면 토큰을 팝업·메뉴용 불투명 COLORREF로 반환합니다.
@@ -65,6 +66,7 @@ pub(crate) const fn popup_palette(light: bool) -> PopupPalette {
         border: palette.border.colorref,
         selection: palette.elevated_surface.colorref,
         danger: if light { 0x0018_23b4 } else { 0x0090_9aff },
+        success: if light { 0x0044_6b0e } else { 0x00a6_dd7f },
     }
 }
 
@@ -79,6 +81,8 @@ pub(crate) struct PopupForecastLine {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UsagePopupPresentation {
     pub(crate) language: Language,
+    pub(crate) sessions: Option<std::sync::Arc<crate::SessionPanel>>,
+    pub(crate) tooltip: crate::TooltipOptions,
     pub(crate) profile_label: String,
     pub(crate) lead_label: String,
     pub(crate) lead_percent: String,
@@ -106,10 +110,22 @@ pub(crate) fn usage_popup_presentation(
     view: &WidgetViewModel,
     language: Language,
 ) -> UsagePopupPresentation {
-    let row = view.secondary.as_ref().or(view.primary.as_ref());
+    let options = view.tooltip;
+    let primary = view
+        .primary
+        .as_ref()
+        .filter(|_| options.limits && options.five_hours);
+    let secondary = view
+        .secondary
+        .as_ref()
+        .filter(|_| options.limits && options.seven_days);
+    let row = secondary.or(primary);
+    let pace =
+        options.pace && (!options.limits || view.primary.is_some() || view.secondary.is_some());
     let forecast = view
         .secondary
         .as_ref()
+        .filter(|_| pace && options.forecast)
         .and_then(|row| row.forecast.line())
         .map(|detail| PopupForecastLine {
             label: crate::domain::window_kind_label(crate::WindowKind::Secondary, language)
@@ -117,8 +133,29 @@ pub(crate) fn usage_popup_presentation(
             detail: detail.to_owned(),
         });
 
+    // app-server 경계에서 오름차순으로 정규화된 일별 자료의 최근 구간만 유지합니다.
+    let days = if !options.graph {
+        0
+    } else if options.graph_week {
+        7
+    } else {
+        14
+    };
+    let tokens = &view.daily_token_usage[view.daily_token_usage.len().saturating_sub(days)..];
+    let mut daily_usage_label =
+        crate::localization::localized_daily_token_usage_label(language).to_owned();
+    if options.token_total && !tokens.is_empty() {
+        let total = tokens
+            .iter()
+            .fold(0u64, |sum, day| sum.saturating_add(day.tokens));
+        daily_usage_label.push_str(" · ");
+        daily_usage_label.push_str(&crate::localization::localized_token_sum(language, total));
+    }
+
     UsagePopupPresentation {
         language,
+        sessions: view.sessions.clone(),
+        tooltip: options,
         profile_label: view.usage_profile_label.clone(),
         lead_label: if view.show_remaining_percent {
             crate::app::remaining_usage_label(language)
@@ -129,11 +166,16 @@ pub(crate) fn usage_popup_presentation(
         lead_percent: row
             .map(|row| row.percent_text.clone())
             .unwrap_or_else(|| "—".to_owned()),
-        rows: view
-            .primary
-            .iter()
-            .chain(view.secondary.iter())
+        rows: primary
+            .into_iter()
+            .chain(secondary)
             .cloned()
+            .map(|mut row| {
+                if !options.reset_time {
+                    row.reset_text.clear();
+                }
+                row
+            })
             .collect(),
         last_success: view.last_success.clone(),
         data_state: view.data_state,
@@ -150,17 +192,26 @@ pub(crate) fn usage_popup_presentation(
         },
         reset_label: crate::app::reset_at_label(language).to_owned(),
         reset_text: row
+            .filter(|_| options.reset_time)
             .and_then(|row| (!row.reset_text.is_empty()).then(|| row.reset_text.clone())),
         reset_credits_text: view.reset_credits_text.clone(),
         forecast_label: crate::localized_text(crate::LocalizationKey::MenuUsageForecast, language)
             .to_owned(),
-        daily_usage_label: crate::localization::localized_daily_token_usage_label(language)
-            .to_owned(),
-        pace_summary: view.consumption_pace.summary.clone(),
-        pace_detail: view.consumption_pace.detail.clone(),
+        daily_usage_label,
+        pace_summary: if pace && options.speed {
+            view.consumption_pace.summary.clone()
+        } else {
+            String::new()
+        },
+        pace_detail: view
+            .consumption_pace
+            .detail
+            .as_ref()
+            .filter(|_| pace && options.speed && options.basis)
+            .cloned(),
         forecasts: forecast.into_iter().collect(),
-        daily_usage: view.daily_usage.clone(),
-        daily_token_usage: view.daily_token_usage.clone(),
+        daily_usage: view.daily_usage[view.daily_usage.len().saturating_sub(days)..].to_vec(),
+        daily_token_usage: tokens.to_vec(),
     }
 }
 
@@ -267,6 +318,8 @@ pub(crate) mod tests {
     /// 실제 계정 없이 지면 렌더링·표현 테스트에서 재사용하는 고정 사용량입니다.
     pub(crate) fn ready_view() -> WidgetViewModel {
         WidgetViewModel {
+            sessions: None,
+            tooltip: Default::default(),
             usage_profile_label: "Work".to_owned(),
             primary: Some(row(
                 "5h",
@@ -359,6 +412,61 @@ pub(crate) mod tests {
                 detail: "About 52% will remain".to_owned(),
             }]
         );
+    }
+
+    #[test]
+    fn selected_windows_and_forecast_are_independent() {
+        let mut view = ready_view();
+        view.tooltip.seven_days = false;
+        view.tooltip.speed = false;
+        let selected = usage_popup_presentation(&view, Language::English);
+        assert_eq!(selected.rows.len(), 1);
+        assert_eq!(selected.rows[0].label, "5h");
+        assert_eq!(selected.lead_percent, "88%");
+        assert_eq!(selected.reset_text.as_deref(), Some("2026-08-11 15:00"));
+        assert!(selected.pace_summary.is_empty());
+        assert!(selected.pace_detail.is_none());
+        assert_eq!(selected.forecasts.len(), 1);
+
+        view.tooltip.five_hours = false;
+        view.tooltip.seven_days = true;
+        view.tooltip.forecast = false;
+        view.tooltip.speed = true;
+        view.tooltip.basis = false;
+        view.tooltip.reset_time = false;
+        let selected = usage_popup_presentation(&view, Language::English);
+        assert_eq!(selected.rows.len(), 1);
+        assert_eq!(selected.rows[0].label, "7d");
+        assert!(selected.rows[0].reset_text.is_empty());
+        assert!(selected.reset_text.is_none());
+        assert!(!selected.pace_summary.is_empty());
+        assert!(selected.pace_detail.is_none());
+        assert!(selected.forecasts.is_empty());
+    }
+
+    #[test]
+    fn graph_uses_latest_days_in_order_and_totals_only_displayed_tokens() {
+        let mut view = ready_view();
+        view.daily_token_usage = (1..=14)
+            .map(|day| crate::DailyTokenUsage::new(format!("2026-08-{day:02}"), day))
+            .collect();
+        view.tooltip.graph_week = true;
+        view.tooltip.token_total = true;
+        let week = usage_popup_presentation(&view, Language::English);
+        assert_eq!(week.daily_token_usage.len(), 7);
+        assert_eq!(week.daily_token_usage[0].start_date, "2026-08-08");
+        assert_eq!(week.daily_token_usage[6].start_date, "2026-08-14");
+        assert!(week
+            .daily_usage_label
+            .ends_with(&crate::localization::localized_token_sum(
+                Language::English,
+                77
+            )));
+        view.tooltip.graph_week = false;
+        view.tooltip.token_total = false;
+        let all = usage_popup_presentation(&view, Language::English);
+        assert_eq!(all.daily_token_usage.len(), 14);
+        assert_eq!(all.daily_usage_label, "Daily token usage");
     }
 
     #[test]

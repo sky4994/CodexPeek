@@ -32,9 +32,19 @@ GitHub 비공개 취약점 신고를 사용할 수 있으면 해당 기능을 �
   errors clear it and stale or failed polls hide it. Missing email does not block usage display.
 - Diagnostics inspect only whether `%USERPROFILE%\.codex\auth.json` and proxy-related
   environment variables exist; their contents and values are not read into diagnostics.
-- The UI consumes only the login kind, profile-manager email, and primary/secondary rate-limit window fields
-  needed for display. Settings are stored under `%APPDATA%\CodexPeek`; a bounded,
+- The usage UI consumes login kind, profile-manager email, daily token totals and primary/secondary
+  rate-limit fields. Settings are stored under `%APPDATA%\CodexPeek`. A bounded,
   rotating diagnostic log is stored at `%TEMP%\codex-peek.log`.
+- Optional session monitoring is disabled by default. A dedicated worker opens
+  `state_5.sqlite` and `thread_history_1.sqlite` under the inherited system Codex home
+  in read-only mode. It uses thread identifiers transiently to correlate status and timestamps.
+  It never queries prompts, first messages, previews, transcripts, error bodies or account IDs.
+  Name display requires a second opt-in. It uses explicit session names and, for project labels,
+  project IDs, local directory associations and registered roots. Names may reveal private
+  information to anyone viewing the screen or using an accessibility tool.
+  Session data is not written to settings, history or diagnostics or sent to a server.
+  The worker does not install hooks, submit tasks, resume conversations or change Codex settings.
+  Selection of a usage profile does not change which system sessions appear.
 - When usage forecasting is enabled, a separate `%APPDATA%\CodexPeek\usage-history.json`
   file retains only successful observations: the internal profile ID, `Primary` or `Secondary`,
   usage percent, an optional reset timestamp, and the observation timestamp. It never retains

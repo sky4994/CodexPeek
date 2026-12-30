@@ -67,6 +67,31 @@ The installed Codex CLI handles its own authentication and may contact OpenAI un
 The monitor requests only the signed-in state and usage windows needed for display.
 It does not start a Codex task or call `codex exec`.
 
+## Local sessions (optional)
+
+Right-click the widget or tray icon and open **Settings → Sessions → Monitor sessions (read-only local Codex DB)**.
+Monitoring and names are off by default. Enabling monitoring adds an active count where the
+taskbar has room. Hover for 2–5 entries, active first or newest first. Turn on **Show session
+and project names** to group sessions under a shared project heading, repeat the project
+on each row, or hide project names. A projectless session uses just its session name.
+
+**Settings → Tooltip sections** controls limits and reset times, pace and forecast details,
+and the last 7 or 14 days of token usage with optional dates and a total. These options affect
+the tooltip independently of the existing usage poller.
+
+The session worker checks the system Codex home's local database change counters every two
+seconds. It uses the latest turn of up to 64 recently updated, unarchived interactive sessions
+from the local `vscode` source. This can include an IDE using the same source. Active entries
+age out after 30 minutes without updates. Completed, failed and interrupted entries are shown
+for 15 minutes if enabled. A task waiting for input or approval can still appear in progress.
+An abrupt exit may leave a stale record. Counts are local to this PC, independent of the
+selected usage profile. No hooks are installed. See [data handling](SECURITY.md#data-handling--데이터-처리).
+
+The database schema is internal to Codex. If it is unavailable, locked or incompatible,
+the session section can show an unavailable state and retry while normal usage polling continues.
+Disabling monitoring releases both connections and stops the timer. New session and tooltip
+controls use English when the UI language is not Korean.
+
 ## Usage profiles
 
 The non-removable **Default Codex account** system profile uses the Codex home inherited when
