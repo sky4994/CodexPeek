@@ -12,6 +12,9 @@ repository = "https://github.com/lch5518/CodexPeek"
 name = "codex_usage_monitor"
 path = "src/lib.rs"
 
+[features]
+session-trial = []
+
 [dependencies]
 dirs = "6.0"
 native-tls = "0.2"

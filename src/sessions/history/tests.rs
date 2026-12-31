@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "session-trial")]
+mod trial;
 use crate::sessions::ACTIVE_TTL;
 use crate::Language;
 use std::{

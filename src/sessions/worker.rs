@@ -142,24 +142,49 @@ fn run(
 ) {
     let mut next = receiver.recv();
     let mut checks = Rechecks::default();
+    #[cfg(feature = "session-trial")]
+    let mut trial = None;
     while let Ok(command) = next {
         let (latest, saw_disable) = latest_command(command, &receiver);
         if saw_disable {
             checks = Rechecks::default();
+            #[cfg(feature = "session-trial")]
+            {
+                trial = None;
+            }
         }
         let Some(request) = latest else {
             next = receiver.recv();
             continue;
         };
+        #[cfg(feature = "session-trial")]
+        if trial.is_none() {
+            trial = super::trial::Trial::open(unix_now());
+        }
         let mut history = None;
         loop {
+            let now = unix_now();
             let due = refresh(
                 &mut history,
                 &mut checks,
                 &request,
-                unix_now(),
+                now,
                 home.as_deref(),
+                #[cfg(feature = "session-trial")]
+                trial.as_ref().and_then(|t| t.start_if_active(now)),
             );
+            #[cfg(feature = "session-trial")]
+            if let Some(stats) = trial.as_mut() {
+                if !request.cancellation.is_cancelled() {
+                    let rows = history.as_ref().map(|db| db.entries.as_slice());
+                    stats.observe(
+                        rows,
+                        unix_now(),
+                        request.options.recent,
+                        due.as_ref().map_or(0, Vec::len),
+                    );
+                }
+            }
             let seconds = match due {
                 Some(keys) if !keys.is_empty() && !request.cancellation.is_cancelled() => {
                     let ids = keys.iter().map(|key| key.id.clone()).collect();
@@ -199,11 +224,16 @@ fn refresh(
     request: &Request,
     now: i64,
     home: Option<&std::path::Path>,
+    #[cfg(feature = "session-trial")] trial_since: Option<i64>,
 ) -> Option<Vec<Key>> {
     if history.is_none() {
         *history = home.and_then(|path| History::open(path).ok());
     }
     if let Some(db) = history.as_mut() {
+        #[cfg(feature = "session-trial")]
+        {
+            db.trial_since = trial_since;
+        }
         if db.update(request.options, now).is_ok() {
             let due = checks.prepare(&mut db.entries, now);
             publish(
@@ -271,6 +301,8 @@ mod tests {
             &mut Rechecks::default(),
             &request,
             10000,
+            #[cfg(feature = "session-trial")]
+            None,
             None
         )
         .is_none());

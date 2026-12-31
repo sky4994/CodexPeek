@@ -3,6 +3,8 @@ mod history;
 mod recheck;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "session-trial")]
+mod trial;
 mod worker;
 
 use crate::{localization as text, Language, ProjectDisplay, SessionOptions};
@@ -104,6 +106,8 @@ struct Project {
 }
 
 struct Entry {
+    #[cfg(feature = "session-trial")]
+    signal: trial::Signal,
     lookup: Option<recheck::Key>,
     kind: SessionKind,
     at: i64,

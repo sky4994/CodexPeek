@@ -53,6 +53,12 @@ GitHub 비공개 취약점 신고를 사용할 수 있으면 해당 기능을 �
   settings, history or diagnostics or send it to a remote service.
   The worker does not install hooks, submit tasks, resume conversations or change Codex settings.
   Selection of a usage profile does not change which system sessions appear.
+- The optional `session-trial` build requires a separate local marker with a future
+  deadline and enabled session monitoring. Its bounded SQLite query reads turn
+  ordinals, statuses and timestamps. Only numeric totals are saved to
+  `세션-집계-v3.json` beside the executable. Matching keys remain in memory.
+  The counters can reveal activity volume. Keep that file private and remove it
+  when no longer needed. Recording adds no model requests or network calls.
 - When usage forecasting is enabled, a separate `%APPDATA%\CodexPeek\usage-history.json`
   file retains only successful observations: the internal profile ID, `Primary` or `Secondary`,
   usage percent, an optional reset timestamp, and the observation timestamp. It never retains
@@ -145,6 +151,10 @@ The complete storage layout, migration policy, and at-rest limitations are docum
   `thread/turns/list`로 최신 작업 1개를 본문 항목 없이 요청하며 상태와 시각만 반영합니다.
   세션 정보는 메모리에서만 처리하고 설정·기록·진단 파일에 저장하거나 외부로 전송하지 않습니다.
   별도 이름 표시 옵션을 켜면 세션명과 프로젝트명이 화면이나 접근성 도구에 노출될 수 있습니다.
+- `session-trial` 검증 빌드에서만 종료 시각이 유효한 참여 파일과 세션 표시 설정이 모두
+  있을 때 로컬 집계를 시작합니다. 순번·상태·시각을 제한 조회하며 대조 키는 메모리에만
+  둡니다. 실행 파일 옆의 `세션-집계-v3.json`에는 숫자만 저장하지만 활동량이 드러날 수
+  있으니 외부 공유에 주의하고 검증을 마치면 삭제하세요. 집계용 모델 호출이나 외부 전송은 없습니다.
 
 ### 로컬 사용량 소진 예측 기록
 

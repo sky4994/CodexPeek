@@ -26,6 +26,8 @@ struct Observed {
 }
 
 pub(super) struct History {
+    #[cfg(feature = "session-trial")]
+    pub(super) trial_since: Option<i64>,
     state: Connection,
     turns: Connection,
     versions: Option<(i64, i64)>,
@@ -96,6 +98,8 @@ fn reverted_rollout_id<'a>(thread: &str, path: &'a str) -> Option<&'a str> {
 impl History {
     pub(super) fn open(home: &Path) -> Result<Self> {
         Ok(Self {
+            #[cfg(feature = "session-trial")]
+            trial_since: None,
             state: reader(&home.join("state_5.sqlite"), "threads")?,
             turns: reader(&home.join("thread_history_1.sqlite"), "thread_turns")?,
             versions: None,
@@ -118,6 +122,12 @@ impl History {
         }
         let mut observed = HashMap::with_capacity(self.observed.len());
         self.entries = self.read(options, now, &mut observed)?;
+        // 집계용 범위 조회가 실패해도 화면은 갱신하고 다음 주기에 다시 읽습니다.
+        #[cfg(feature = "session-trial")]
+        if self.entries.iter().any(|entry| entry.signal.retry) {
+            self.versions = None;
+            return Ok(());
+        }
         self.observed = observed;
         self.versions = Some(versions);
         Ok(())
@@ -284,6 +294,36 @@ impl History {
                     },
                 );
             }
+            #[cfg(feature = "session-trial")]
+            let signal = self
+                .trial_since
+                .map(|since| {
+                    let mut signal = super::trial::signal(
+                        history_id,
+                        segment.is_some(),
+                        ordinal,
+                        turn.as_ref().and_then(|t| t.1),
+                        activity_ms,
+                    );
+                    signal.open = running;
+                    signal.delayed = running
+                        && unmatched.is_none()
+                        && follow_up_delay.is_some_and(|ms| ms > 1000);
+                    if options.recent {
+                        if let Some(current) = ordinal {
+                            signal.collect(
+                                &self.turns,
+                                history_id,
+                                since..=now,
+                                previous.map(|p| (p.ordinal, p.ended)),
+                                current,
+                                end.is_some() && unmatched.is_some(),
+                            );
+                        }
+                    }
+                    signal
+                })
+                .unwrap_or_default();
             let lookup = unmatched.map(|activity_ms| Key {
                 id: id.clone(),
                 segment,
@@ -338,6 +378,8 @@ impl History {
                 None
             };
             entries.push(Entry {
+                #[cfg(feature = "session-trial")]
+                signal,
                 lookup,
                 kind,
                 at,

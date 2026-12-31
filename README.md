@@ -118,6 +118,24 @@ the session section can show an unavailable state and retry while normal usage p
 Disabling monitoring releases both connections and stops the timer. New session and tooltip
 controls use English when the UI language is not Korean.
 
+### Local session trial for developers
+
+Normal builds exclude trial counters. To test short, overlapping turns, build with
+`cargo build --release --features session-trial`. Put the executable in a dedicated
+writable directory. Beside it, create a UTF-8 file named `LOCAL-TRIAL.enabled`
+containing `until <seconds>`, replacing `<seconds>` with the UTC Unix timestamp
+when recording should stop. Then launch the app and enable session monitoring and
+recent endings. A missing, expired or invalid marker leaves recording off.
+To stop early, disable monitoring and remove the marker before re-enabling it.
+
+The worker saves **numeric counters only** in `세션-집계-v3.json` beside the executable.
+Changes are saved about every 15 seconds and on a clean stop. To start a separate
+trial, move that file away while the app is closed. Without changes to the two-second
+polling interval, a bounded local query can recover up to 64 earlier rows per chat.
+Recovered endings without a running observation count as terminal-only. They
+cannot establish whether the widget showed that turn in progress. The tooltip
+still shows only the latest state per chat. See [security notes](SECURITY.md).
+
 ## Usage profiles
 
 The non-removable **Default Codex account** system profile uses the Codex home inherited when

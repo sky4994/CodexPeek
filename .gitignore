@@ -7,3 +7,6 @@
 /.worktrees/
 *.pdb
 *.log
+LOCAL-TRIAL.enabled
+세션-집계-v3.json
+세션-집계-v3.*.tmp

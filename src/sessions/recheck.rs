@@ -140,6 +140,8 @@ mod tests {
 
     fn candidate(n: usize) -> Entry {
         Entry {
+            #[cfg(feature = "session-trial")]
+            signal: Default::default(),
             lookup: Some(Key {
                 id: format!("00000000-0000-0000-0000-{n:012}"),
                 segment: None,
