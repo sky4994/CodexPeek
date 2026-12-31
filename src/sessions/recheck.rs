@@ -15,6 +15,8 @@ pub(super) struct Key {
     pub(super) id: String,
     pub(super) segment: Option<String>,
     pub(super) activity_ms: i64,
+    /// 이전 종료와 같은 초에 새로운 활동을 확인했습니다.
+    pub(super) same_second: bool,
 }
 
 impl Key {
@@ -105,7 +107,9 @@ impl Rechecks {
         for (index, key) in keys.into_iter().enumerate() {
             let activity = key.activity_seconds();
             let stamp = stamps.get(index).copied().flatten().filter(|s| {
-                s.started.abs_diff(activity) <= 1 && s.completed.is_none_or(|end| end >= activity)
+                s.started.abs_diff(activity) <= 1
+                    && s.completed
+                        .is_none_or(|end| end > activity || (!key.same_second && end == activity))
             });
             let answer = self.answers.entry(key).or_default();
             if let Some(stamp) = stamp {
@@ -140,6 +144,7 @@ mod tests {
                 id: format!("00000000-0000-0000-0000-{n:012}"),
                 segment: None,
                 activity_ms: 100_000,
+                same_second: false,
             }),
             kind: SessionKind::Checking,
             at: 101,

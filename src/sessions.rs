@@ -10,6 +10,7 @@ use std::{cmp::Reverse, fmt};
 pub(crate) use worker::SessionMonitor;
 
 const ACTIVE_TTL: i64 = 30 * 60;
+const STALE_TTL: i64 = 60 * 60;
 const RECENT_TTL: i64 = 15 * 60;
 /// 최근 활동은 작업 실행이 확인됐다는 뜻이 아닙니다. 5분 뒤에는 미확인으로 표시합니다.
 const ACTIVITY_TTL: i64 = 5 * 60;
@@ -135,31 +136,41 @@ fn match_root(roots: &[(String, Project)], cwd: &str) -> Option<Project> {
     Some(project.clone())
 }
 
+/// 마지막 갱신 후 30분이 넘은 진행 기록은 1시간까지 미확인으로 표시합니다.
+/// DB가 갱신되지 않아도 표시 상태는 시간에 따라 바뀌며 원본 캐시와 재조회 조건은 유지합니다.
+fn visible_kind(kind: SessionKind, age: i64, recent: bool) -> Option<SessionKind> {
+    if age < -60 {
+        return None;
+    }
+    match kind {
+        SessionKind::Running if age <= ACTIVE_TTL => Some(kind),
+        SessionKind::Running | SessionKind::Checking => {
+            (age <= STALE_TTL).then_some(SessionKind::Checking)
+        }
+        _ => (recent && age <= RECENT_TTL).then_some(kind),
+    }
+}
+
 /// 보이는 세션 수와 정렬을 먼저 결정해 그룹 제목이 작업을 밀어내지 않도록 합니다.
 fn panel(items: &[Entry], options: SessionOptions, language: Language, now: i64) -> SessionPanel {
     let mut visible: Vec<_> = items
         .iter()
-        .filter(|row| {
+        .filter_map(|row| {
             let age = now.saturating_sub(row.at);
-            age >= -60
-                && if matches!(row.kind, SessionKind::Running | SessionKind::Checking) {
-                    age <= ACTIVE_TTL
-                } else {
-                    options.recent && age <= RECENT_TTL
-                }
+            visible_kind(row.kind, age, options.recent).map(|kind| (row, kind))
         })
         .collect();
     let total = visible.len();
     let active = visible
         .iter()
-        .filter(|item| item.kind == SessionKind::Running)
+        .filter(|(_, kind)| *kind == SessionKind::Running)
         .count();
-    visible.sort_by_key(|item| {
+    visible.sort_by_key(|(item, kind)| {
         (
             if options.latest_first {
                 0
             } else {
-                match item.kind {
+                match kind {
                     SessionKind::Running => 0,
                     SessionKind::Checking if now.saturating_sub(item.at) < ACTIVITY_TTL => 1,
                     _ => 2,
@@ -174,18 +185,18 @@ fn panel(items: &[Entry], options: SessionOptions, language: Language, now: i64)
     let badge = (active > 0).then(|| text::session_badge(language, active));
     let mut lines = Vec::new();
     let mut numbered = 0;
-    while let Some(item) = visible.first().copied() {
+    while let Some((item, kind)) = visible.first().copied() {
         visible.remove(0);
         let project = item
             .project
             .as_ref()
             .filter(|_| options.names && options.projects != ProjectDisplay::Hidden);
-        let mut group = vec![item];
+        let mut group = vec![(item, kind)];
         if let Some(project) = project.filter(|_| options.projects == ProjectDisplay::Auto) {
-            visible.retain(|other| {
+            visible.retain(|&(other, kind)| {
                 let same = other.project.as_ref().is_some_and(|p| p.key == project.key);
                 if same {
-                    group.push(other);
+                    group.push((other, kind));
                 }
                 !same
             });
@@ -200,7 +211,7 @@ fn panel(items: &[Entry], options: SessionOptions, language: Language, now: i64)
             }
         }
         let nested = group.len() > 1;
-        for row in group {
+        for (row, kind) in group {
             numbered += 1;
             let name = if options.names && !row.name.is_empty() {
                 row.name.clone()
@@ -215,9 +226,9 @@ fn panel(items: &[Entry], options: SessionOptions, language: Language, now: i64)
             let age = now.saturating_sub(row.at).max(0);
             lines.push(SessionLine {
                 label,
-                status: text::session_kind(row.kind, language, age < ACTIVITY_TTL).into(),
-                elapsed: text::session_elapsed(language, age, row.kind == SessionKind::Checking),
-                kind: Some(row.kind),
+                status: text::session_kind(kind, language, age < ACTIVITY_TTL).into(),
+                elapsed: text::session_elapsed(language, age, kind == SessionKind::Checking),
+                kind: Some(kind),
                 nested,
             });
         }

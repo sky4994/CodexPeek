@@ -1,4 +1,5 @@
 use super::*;
+use crate::sessions::ACTIVE_TTL;
 use crate::Language;
 use std::{
     fs,
@@ -122,6 +123,58 @@ fn follows_wal_filters_sessions_and_never_writes() {
 }
 
 #[test]
+fn desktop_threads_created_by_agents_still_show_user_work_without_including_subagents() {
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    // 데스크톱에서 다른 대화를 통해 만든 최상위 세션도 일반 사용자 대화입니다.
+    // 실제 후속 입력이 있어도 has_user_event는 0으로 남을 수 있습니다.
+    state
+        .execute_batch(
+            "
+        ALTER TABLE threads ADD COLUMN has_user_event INTEGER DEFAULT 0;
+        UPDATE threads SET thread_source='agent_created_thread';
+        UPDATE threads SET attached_thread_parent_id='a' WHERE id='b';
+        UPDATE threads SET thread_source='automation' WHERE id='c';
+        UPDATE threads SET thread_source='user' WHERE id='d';
+    ",
+        )
+        .unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    let opts = options();
+    db.update(opts, 10000).unwrap();
+    assert_eq!(db.entries.len(), 2);
+    assert_eq!(db.entries[0].name, "Setup");
+    assert_eq!(db.entries[0].kind, SessionKind::Running);
+    assert_eq!(db.entries[1].name, "Export");
+    let view = super::super::panel(&db.entries, opts, Language::Korean, 10000);
+    assert_eq!(view.badge.as_deref(), Some("진행 1"));
+    turns.execute("UPDATE thread_turns SET status='completed',completed_at=10001 WHERE thread_id='a' AND rollout_ordinal=2", []).unwrap();
+    db.update(opts, 10002).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Completed);
+    assert!(
+        super::super::panel(&db.entries, opts, Language::Korean, 10002)
+            .badge
+            .is_none()
+    );
+    for source in [
+        None,
+        Some("new_chat_origin"),
+        Some("guardian_review"),
+        Some("subagent"),
+        Some("automation_run"),
+    ] {
+        state
+            .execute("UPDATE threads SET thread_source=?1 WHERE id='a'", [source])
+            .unwrap();
+        db.update(opts, 10003).unwrap();
+        assert_eq!(
+            db.entries.iter().any(|row| row.name == "Setup"),
+            matches!(source, None | Some("new_chat_origin"))
+        );
+    }
+}
+
+#[test]
 fn only_new_turns_missing_from_history_need_a_recheck() {
     let home = Folder::new();
     let (state, turns) = databases(&home.0);
@@ -173,6 +226,117 @@ fn only_new_turns_missing_from_history_need_a_recheck() {
     db.update(private, 10002).unwrap();
     assert_eq!(db.entries.len(), 2);
     assert!(db.entries.iter().all(|e| e.lookup.is_none()));
+}
+
+#[test]
+fn a_later_input_in_the_completion_second_does_not_reuse_the_old_end() {
+    use super::super::recheck::Rechecks;
+    use crate::codex::TurnStamp;
+
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    let key = "00000000-0000-4000-8000-0000000000aa";
+    state
+        .execute(
+            "UPDATE threads SET id=?1, recency_at_ms=9999300 WHERE id='a'",
+            [key],
+        )
+        .unwrap();
+    turns.execute("UPDATE thread_turns SET thread_id=?1,started_at=9999 WHERE thread_id='a' AND rollout_ordinal=2",[key]).unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    db.update(options(), 9999).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Running);
+    // 이력은 직전 작업의 종료까지만 반영됐고 새 입력은 같은 초에 더 늦게 들어왔다.
+    turns
+        .execute(
+            "UPDATE thread_turns SET status='completed',completed_at=10000 WHERE thread_id=?1",
+            [key],
+        )
+        .unwrap();
+    state
+        .execute(
+            "UPDATE threads SET updated_at_ms=10000900,recency_at_ms=10000900 WHERE id=?1",
+            [key],
+        )
+        .unwrap();
+    db.update(options(), 10001).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
+    let mut checks = Rechecks::default();
+    let keys = checks.prepare(&mut db.entries, 10003);
+    assert_eq!(keys.len(), 1);
+    checks.record(
+        keys,
+        Ok(vec![Some(TurnStamp {
+            kind: SessionKind::Completed,
+            started: 9999,
+            completed: Some(10000),
+        })]),
+        10003,
+    );
+    state
+        .execute(
+            "UPDATE threads SET updated_at_ms=10010000 WHERE id=?1",
+            [key],
+        )
+        .unwrap();
+    db.update(options(), 10010).unwrap();
+    assert!(checks.prepare(&mut db.entries, 10010).is_empty());
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
+    // 새 순번의 빠른 작업은 같은 초에 끝나도 실제 종료로 인정한다.
+    turns
+        .execute(
+            "INSERT INTO thread_turns VALUES(?1,3,'completed',10000,10000)",
+            [key],
+        )
+        .unwrap();
+    db.update(options(), 10011).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Completed);
+    assert!(db.entries[0].lookup.is_none());
+}
+
+#[test]
+fn same_second_uses_the_index_without_mistaking_a_final_follow_up_for_a_new_turn() {
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    let key = "00000000-0000-4000-8000-0000000000aa";
+    state
+        .execute(
+            "UPDATE threads SET id=?1,updated_at_ms=10000900,recency_at_ms=10000900 WHERE id='a'",
+            [key],
+        )
+        .unwrap();
+    turns.execute_batch("
+        ALTER TABLE thread_turns ADD COLUMN turn_id TEXT;
+        CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_type TEXT,rollout_ordinal INTEGER,created_at_ms INTEGER);
+        CREATE INDEX idx_thread_items_user_messages ON thread_items(thread_id,rollout_ordinal) WHERE item_type='userMessage';
+    ").unwrap();
+    turns.execute("UPDATE thread_turns SET thread_id=?1,turn_id='ended',status='failed',completed_at=10000 WHERE thread_id='a' AND rollout_ordinal=2",[key]).unwrap();
+    turns
+        .execute(
+            "INSERT INTO thread_items VALUES(?1,'ended','userMessage',3,9990100)",
+            [key],
+        )
+        .unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    db.update(options(), 10001).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
+    turns
+        .execute(
+            "INSERT INTO thread_items VALUES(?1,'ended','userMessage',4,10000940)",
+            [key],
+        )
+        .unwrap();
+    db.update(options(), 10002).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Failed);
+    assert!(db.entries[0].lookup.is_none());
+    state
+        .execute(
+            "UPDATE threads SET recency_at_ms=10000990 WHERE id=?1",
+            [key],
+        )
+        .unwrap();
+    db.update(options(), 10003).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
 }
 
 #[test]
@@ -452,5 +616,28 @@ fn bounded_sessions_reuse_the_cache_and_expire_with_no_further_writes() {
     cache_hits.sort();
     eprintln!("64 candidates (synthetic), first read {first:?}, unchanged poll including panel median {:?}, p95 {:?}", cache_hits[49],cache_hits[94]);
     let stale = super::super::panel(&db.entries, options(), Language::Korean, now + ACTIVE_TTL);
-    assert!(stale.lines.is_empty() && stale.badge.is_none());
+    assert!(stale.badge.is_none());
+    assert_eq!(
+        stale
+            .lines
+            .iter()
+            .filter(|r| r.kind == Some(SessionKind::Checking))
+            .count(),
+        5
+    );
+    // 다른 대화 갱신으로 캐시를 다시 만들어도 미확인 유예가 유지돼야 합니다.
+    state
+        .execute("UPDATE threads SET name='New' WHERE id='work1'", [])
+        .unwrap();
+    db.update(options(), now + ACTIVE_TTL).unwrap();
+    let reloaded = super::super::panel(&db.entries, options(), Language::Korean, now + ACTIVE_TTL);
+    assert_eq!(reloaded.lines, stale.lines);
+    assert!(reloaded.badge.is_none());
+    let expired = super::super::panel(
+        &db.entries,
+        options(),
+        Language::Korean,
+        now + super::super::STALE_TTL,
+    );
+    assert!(expired.lines.is_empty() && expired.badge.is_none());
 }

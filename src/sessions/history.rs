@@ -3,10 +3,11 @@
 mod tests;
 use super::{
     match_root, normalize_root, recheck::Key, Entry, Project, ProjectDisplay, SessionKind,
-    SessionOptions, ACTIVE_TTL,
+    SessionOptions,
 };
 use rusqlite::{limits::Limit, Connection, OpenFlags, OptionalExtension, Result};
 use std::{
+    collections::HashMap,
     path::Path,
     time::{Duration, Instant},
 };
@@ -17,10 +18,18 @@ const MAX_PROJECTS: usize = 128;
 // 같은 진행 작업에 추가한 입력은 이력에 수 초 늦게 기록되기도 합니다.
 const FOLLOW_UP_DELAY_MS: std::ops::RangeInclusive<i64> = -1_000..=5_000;
 
+/// 직전 조회에서 확인한 순번과 활동 시각입니다. 후보 창을 벗어나면 폐기합니다.
+struct Observed {
+    ordinal: i64,
+    activity_ms: Option<i64>,
+    ended: bool,
+}
+
 pub(super) struct History {
     state: Connection,
     turns: Connection,
     versions: Option<(i64, i64)>,
+    observed: HashMap<String, Observed>,
     pub(super) entries: Vec<Entry>,
 }
 
@@ -90,6 +99,7 @@ impl History {
             state: reader(&home.join("state_5.sqlite"), "threads")?,
             turns: reader(&home.join("thread_history_1.sqlite"), "thread_turns")?,
             versions: None,
+            observed: HashMap::new(),
             entries: Vec::new(),
         })
     }
@@ -106,13 +116,20 @@ impl History {
         for db in [&self.state, &self.turns] {
             db.progress_handler(500, Some(move || Instant::now() > deadline))?;
         }
-        self.entries = self.read(options, now)?;
+        let mut observed = HashMap::with_capacity(self.observed.len());
+        self.entries = self.read(options, now, &mut observed)?;
+        self.observed = observed;
         self.versions = Some(versions);
         Ok(())
     }
 
     /// 이름 표시를 선택한 경우에만 명시적 name과 프로젝트 연결용 메타데이터를 읽습니다.
-    fn read(&self, options: SessionOptions, now: i64) -> Result<Vec<Entry>> {
+    fn read(
+        &self,
+        options: SessionOptions,
+        now: i64,
+        observed: &mut HashMap<String, Observed>,
+    ) -> Result<Vec<Entry>> {
         let projects = options.names && options.projects != ProjectDisplay::Hidden;
         let roots = if projects {
             self.roots().unwrap_or_default()
@@ -120,9 +137,13 @@ impl History {
             vec![]
         };
         // 가장 긴 표준 파일명(.jsonl.zst 포함) 111자와 바로 앞 경계만 있으면 됩니다.
+        // 독립적인 데스크톱 대화는 생성 주체나 생성 이력 유무로 거르지 않습니다.
+        // 내부 검토, 자동화와 하위 작업은 이름을 읽기 전에 제외합니다.
         let recent_sql = "SELECT id,updated_at_ms,recency_at_ms,substr(rollout_path,-112)
              FROM threads INDEXED BY idx_threads_updated_at_ms
-             WHERE archived=0 AND updated_at_ms BETWEEN ?1 AND ?2 AND source='vscode' AND thread_source='user'
+             WHERE archived=0 AND updated_at_ms BETWEEN ?1 AND ?2 AND source='vscode'
+             AND COALESCE(thread_source,'') NOT IN ('guardian_review','subagent')
+             AND COALESCE(thread_source,'') NOT LIKE 'automation%'
              AND agent_path IS NULL AND attached_thread_parent_id IS NULL
              ORDER BY updated_at_ms DESC,id DESC LIMIT ?3";
         // 예전 스키마에서는 이름 변경 등도 포함하는 updated_at만으로 재조회를 추측하지 않습니다.
@@ -140,7 +161,7 @@ impl History {
             self.state.prepare(&legacy)
         })?;
         let mut latest = self.turns.prepare(
-            "SELECT status,started_at,completed_at FROM thread_turns INDEXED BY idx_thread_turns_page
+            "SELECT status,started_at,completed_at,rollout_ordinal FROM thread_turns INDEXED BY idx_thread_turns_page
              WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1")?;
         // 같은 턴에 추가한 입력은 recency만 갱신합니다. 본문과 식별자를 반환하지 않고
         // 마지막 입력이 현재 턴에 속하는지와 기록 시각만 대조합니다. 인덱스가 없으면 생략합니다.
@@ -165,7 +186,7 @@ impl History {
             None
         };
         let mut candidates = recent.query([
-            (now - ACTIVE_TTL) * 1000,
+            (now - super::STALE_TTL) * 1000,
             (now + 60) * 1000,
             MAX_CANDIDATES as i64,
         ])?;
@@ -185,8 +206,10 @@ impl History {
                 .and_then(|path| reverted_rollout_id(&id, path))
                 .map(str::to_ascii_lowercase);
             let history_id = segment.as_deref().unwrap_or(&id);
+            let mut ordinal = None;
             let turn = latest
                 .query_row([history_id], |row| {
+                    ordinal = row.get::<_, i64>(3).ok();
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, Option<i64>>(1)?,
@@ -196,19 +219,32 @@ impl History {
                 .optional()?;
             // 새 사용자 활동이 마지막 턴보다 늦을 때만 보완합니다. 스트리밍의 파일 갱신이나
             // 이름 변경은 새 턴이 아닙니다. 초 단위 기록의 반올림 오차는 허용합니다.
+            let previous = self.observed.get(history_id);
+            let same_turn = previous.filter(|old| Some(old.ordinal) == ordinal);
+            let previous_ms = same_turn.and_then(|old| old.activity_ms);
+            let end = turn.as_ref().and_then(|t| t.2);
             let recorded = turn
                 .as_ref()
                 .and_then(|(_, start, end)| (*end).or_else(|| start.map(|s| s.saturating_add(1))));
-            let mut unmatched = activity_ms.filter(|&ms| {
+            let candidate = activity_ms.filter(|&ms| {
                 let time = ms / 1000;
                 time > 0
                     && time <= updated + 1
                     && time <= now + 60
-                    && recorded.is_none_or(|stamp| time > stamp)
                     && crate::codex::valid_thread_id(&id)
             });
-            let follow_up_delay = match (turn.as_ref(), follow_up.as_mut(), unmatched) {
-                (Some((s, Some(_), None)), Some(stmt), Some(ms)) if s == "inProgress" => stmt
+            let mut unmatched =
+                candidate.filter(|ms| recorded.is_none_or(|stamp| ms / 1000 > stamp));
+            // 종료는 초, 입력은 밀리초 단위입니다. 같은 초에서는 직전 순번과 입력 색인으로
+            // 새 활동임을 확인하고, 이미 대조한 종료는 다른 대화 갱신 때 다시 조회하지 않습니다.
+            let at_end = candidate.filter(|ms| {
+                end == Some(ms / 1000)
+                    && !same_turn.is_some_and(|old| old.ended && old.activity_ms == Some(*ms))
+            });
+            let running = matches!(turn.as_ref(), Some((s,Some(_),None)) if s=="inProgress");
+            let input = at_end.or(unmatched.filter(|_| running));
+            let follow_up_delay = match (follow_up.as_mut(), input) {
+                (Some(stmt), Some(ms)) => stmt
                     .query_row([history_id], |r| {
                         if r.get::<_, Option<bool>>(1)? != Some(true) {
                             return Ok(None);
@@ -220,13 +256,39 @@ impl History {
                     .flatten(),
                 _ => None,
             };
-            if follow_up_delay.is_some_and(|delay| FOLLOW_UP_DELAY_MS.contains(&delay)) {
+            if running && follow_up_delay.is_some_and(|delay| FOLLOW_UP_DELAY_MS.contains(&delay)) {
                 unmatched = None;
+            }
+            if let Some(ms) = at_end {
+                let advanced = previous_ms.is_some_and(|prior| prior < ms);
+                let newer = match follow_up_delay {
+                    Some(delay) if delay < -1_000 => true,
+                    Some(delay) => delay < 0 && advanced && same_turn.is_some_and(|old| old.ended),
+                    None => advanced,
+                };
+                if newer {
+                    unmatched = Some(ms);
+                }
+            }
+            if let Some(ordinal) = ordinal {
+                observed.insert(
+                    history_id.to_owned(),
+                    Observed {
+                        ordinal,
+                        activity_ms: if unmatched.is_some() {
+                            previous_ms
+                        } else {
+                            activity_ms
+                        },
+                        ended: end.is_some(),
+                    },
+                );
             }
             let lookup = unmatched.map(|activity_ms| Key {
                 id: id.clone(),
                 segment,
                 activity_ms,
+                same_second: at_end.is_some(),
             });
             let (kind, at) = match turn
                 .as_ref()

@@ -81,8 +81,10 @@ the tooltip independently of the existing usage poller.
 
 The session worker checks the system Codex home's local database change counters every two
 seconds. It uses the latest turn of up to 64 recently updated, unarchived interactive sessions
-from the local `vscode` source. This can include an IDE using the same source. Active entries
-age out after 30 minutes without updates. Completed, failed and interrupted entries are shown
+from the local `vscode` source. This includes top-level chats created through another chat,
+but excludes subagents and attached child threads. An IDE can share this source. After 30 minutes
+without updates, an active entry changes to **Unknown** and leaves the active count. Unknown
+entries disappear after 60 minutes without updates. Completed, failed and interrupted entries are shown
 for 15 minutes if enabled. A task waiting for input or approval can still appear in progress.
 An abrupt exit may leave a stale record. Counts are local to this PC, independent of the
 selected usage profile. No hooks are installed. See [data handling](SECURITY.md#data-handling--데이터-처리).

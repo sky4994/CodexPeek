@@ -64,6 +64,7 @@ fn uncertain_rows_show_activity_age_without_inflating_the_badge() {
         (299, "최근 활동", "4분 전"),
         (300, "상태 미확인", "5분 전"),
         (1800, "상태 미확인", "30분 전"),
+        (3600, "상태 미확인", "60분 전"),
     ] {
         let view = panel(&rows, named(), Language::Korean, 1000 + age);
         assert_eq!(view.lines[0].status, status);
@@ -73,7 +74,7 @@ fn uncertain_rows_show_activity_age_without_inflating_the_badge() {
             .plain_text()
             .ends_with(&format!("{status} · {elapsed}")));
     }
-    assert!(panel(&rows, named(), Language::Korean, 2801)
+    assert!(panel(&rows, named(), Language::Korean, 4601)
         .lines
         .is_empty());
     assert!(panel(&rows, named(), Language::English, 1059)
@@ -85,15 +86,45 @@ fn uncertain_rows_show_activity_age_without_inflating_the_badge() {
 }
 
 #[test]
+fn cached_running_rows_age_to_unknown_before_expiry_and_resume_on_update() {
+    use SessionKind::*;
+    let options = SessionOptions {
+        recent: false,
+        ..named()
+    };
+    let mut rows = [row(Running, 1000, "Task", None)];
+    let view = panel(&rows, options, Language::Korean, 2800);
+    assert_eq!(view.badge.as_deref(), Some("진행 1"));
+    assert_eq!(view.lines[0].kind, Some(Running));
+    for (now, elapsed) in [(2801, "30분 전"), (4600, "60분 전")] {
+        let view = panel(&rows, options, Language::Korean, now);
+        assert!(view.badge.is_none());
+        assert_eq!(view.lines[0].kind, Some(Checking));
+        assert_eq!(view.lines[0].status, "상태 미확인");
+        assert_eq!(view.lines[0].elapsed, elapsed);
+    }
+    assert_eq!(rows[0].kind, Running);
+    assert!(panel(&rows, options, Language::Korean, 4601)
+        .lines
+        .is_empty());
+    rows[0].at = 4602;
+    let resumed = panel(&rows, options, Language::Korean, 4602);
+    assert_eq!(resumed.badge.as_deref(), Some("진행 1"));
+    assert_eq!(resumed.lines[0].kind, Some(Running));
+}
+
+#[test]
 fn old_unconfirmed_work_does_not_displace_fresh_results() {
     use SessionKind::*;
+    let now = 5000;
     let rows = [
-        row(Running, 920, "run", None),
-        row(Checking, 600, "unknown", None),
-        row(Completed, 999, "done", None),
-        row(Checking, 941, "recent", None),
+        row(Running, now - 80, "run", None),
+        row(Checking, now - 400, "unknown", None),
+        row(Completed, now - 1, "done", None),
+        row(Checking, now - 59, "recent", None),
+        row(Running, now - ACTIVE_TTL - 1, "stale", None),
     ];
-    let view = panel(&rows, named(), Language::Korean, 1000);
+    let view = panel(&rows, named(), Language::Korean, now);
     assert_eq!(view.badge.as_deref(), Some("진행 1"));
     assert_eq!(
         view.lines
@@ -122,8 +153,10 @@ fn privacy_and_recency_apply_before_display() {
     ];
     let private = panel(&items, SessionOptions::default(), Language::English, now);
     assert_eq!(private.badge.as_deref(), Some("1 active"));
-    assert_eq!(private.lines.len(), 2);
+    assert_eq!(private.lines.len(), 3);
     assert_eq!(private.lines[0].label, "Session 1");
+    assert_eq!(private.lines[2].label, "Session 3");
+    assert_eq!(private.lines[2].status, "Unknown");
     let named = panel(&items, named(), Language::English, now);
     assert_eq!(named.lines[1].label, "ungrouped");
     assert!(!format!("{named:?}").contains("Sensitive"));
@@ -131,7 +164,7 @@ fn privacy_and_recency_apply_before_display() {
         &items,
         SessionOptions::default(),
         Language::English,
-        now + ACTIVE_TTL + 1,
+        now + STALE_TTL + 1,
     );
     assert!(empty.lines.is_empty() && empty.badge.is_none());
 }
