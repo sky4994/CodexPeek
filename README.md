@@ -104,6 +104,8 @@ asks the local Codex CLI for the latest turn status of just those sessions. It b
 to four sessions, gives usage polling priority and caches confirmed endings. A follow-up
 message keeps the running status when the local index links it to that turn and records
 the input between one second before and five seconds after the activity timestamp.
+For a longer delay, the two most recent indexed inputs must belong to the open turn,
+fall on opposite sides of the activity time and precede or match the chat's last update.
 Until the link is confirmed, the status may briefly be uncertain. If a separate CLI reports
 an interruption with no end time, the actual state is uncertain. The tooltip shows
 **Updated** for the first five minutes after the last update and **Unknown** thereafter.

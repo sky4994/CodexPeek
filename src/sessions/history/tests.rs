@@ -550,6 +550,74 @@ fn follow_up_input_on_the_open_turn_keeps_verified_progress() {
 }
 
 #[test]
+fn long_queued_follow_up_requires_inputs_on_both_sides_of_activity_on_the_open_turn() {
+    let home = Folder::new();
+    let (state, turns) = databases(&home.0);
+    let id = "00000000-0000-4000-8000-0000000000aa";
+    state
+        .execute(
+            "UPDATE threads SET id=?1,updated_at_ms=10070000,recency_at_ms=10000000 WHERE id='a'",
+            [id],
+        )
+        .unwrap();
+    turns.execute_batch("
+        ALTER TABLE thread_turns ADD COLUMN turn_id TEXT;
+        CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,item_type TEXT,rollout_ordinal INTEGER,created_at_ms INTEGER);
+        CREATE INDEX idx_thread_items_user_messages ON thread_items(thread_id,rollout_ordinal) WHERE item_type='userMessage';").unwrap();
+    turns.execute("UPDATE thread_turns SET thread_id=?1,turn_id='live' WHERE thread_id='a' AND rollout_ordinal=2",[id]).unwrap();
+    turns
+        .execute(
+            "INSERT INTO thread_items VALUES(?1,'live','userMessage',3,9990100)",
+            [id],
+        )
+        .unwrap();
+    let mut db = History::open(&home.0).unwrap();
+    // 새 입력이 아직 색인에 없다면 같은 작업이라고 단정하지 않습니다.
+    db.update(options(), 10064).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Checking);
+    assert!(db.entries[0].lookup.is_some());
+    turns
+        .execute(
+            "INSERT INTO thread_items VALUES(?1,'live','userMessage',4,10065661)",
+            [id],
+        )
+        .unwrap();
+    // 상태 DB가 그대로여도 입력이 기록되면 다음 조회에서 다시 진행으로 표시합니다.
+    db.update(options(), 10070).unwrap();
+    assert_eq!(db.entries[0].kind, SessionKind::Running);
+    assert!(db.entries[0].lookup.is_none());
+    for (previous, at, updated, verified) in [
+        ("live", 9990100, 10070000, true),
+        ("other", 9990100, 10070000, false),
+        ("live", 10001000, 10070000, false),
+        ("live", 9990100, 10050000, false),
+        ("live", 9990100, 10080000, true),
+    ] {
+        turns
+            .execute(
+                "UPDATE thread_items SET turn_id=?1,created_at_ms=?2 WHERE rollout_ordinal=3",
+                (previous, at),
+            )
+            .unwrap();
+        state
+            .execute(
+                "UPDATE threads SET updated_at_ms=?1 WHERE id=?2",
+                (updated, id),
+            )
+            .unwrap();
+        db.update(options(), 10081).unwrap();
+        assert_eq!(db.entries[0].kind == SessionKind::Running, verified);
+        assert_eq!(db.entries[0].lookup.is_none(), verified);
+        assert_eq!(
+            super::super::recheck::Rechecks::default()
+                .prepare(&mut db.entries, 10081)
+                .is_empty(),
+            verified
+        );
+    }
+}
+
+#[test]
 fn private_mode_uses_no_names_or_root_tables() {
     let home = Folder::new();
     let (state, _) = databases(&home.0);

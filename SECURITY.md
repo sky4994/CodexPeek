@@ -40,8 +40,9 @@ GitHub 비공개 취약점 신고를 사용할 수 있으면 해당 기능을 �
   in read-only mode. It uses thread identifiers transiently to correlate status and timestamps.
   To identify a reverted conversation's current rollout, the worker checks up to 112 trailing
   characters of the indexed rollout path. It never opens that path or stores it in logs.
-  For a follow-up or activity in the same second as the last completion, it compares the latest user input timestamp
-  and turn association in the local index. This query reads no message content.
+  For a follow-up or activity in the same second as the last completion, it checks
+  timestamps and turn association for up to two recent user inputs in the local index.
+  This query reads no message content.
   It never queries prompts, first messages, previews, transcripts, error bodies or account IDs.
   Name display requires a second opt-in. It uses explicit session names and, for project labels,
   project IDs, local directory associations and registered roots. Names may reveal private

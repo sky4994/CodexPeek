@@ -184,12 +184,12 @@ impl History {
             "SELECT status,started_at,completed_at,rollout_ordinal FROM thread_turns INDEXED BY idx_thread_turns_page
              WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1")?;
         // 같은 턴에 추가한 입력은 recency만 갱신합니다. 본문과 식별자를 반환하지 않고
-        // 마지막 입력이 현재 턴에 속하는지와 기록 시각만 대조합니다. 인덱스가 없으면 생략합니다.
+        // 최신 입력과 지연 시 직전 입력의 시각 및 동일 턴 여부만 대조합니다. 인덱스가 없으면 생략합니다.
         let mut follow_up = self.turns.prepare(
             "SELECT created_at_ms,NULLIF(turn_id,'')=(SELECT turn_id FROM thread_turns INDEXED BY idx_thread_turns_page
              WHERE thread_id=?1 ORDER BY rollout_ordinal DESC LIMIT 1)
              FROM thread_items INDEXED BY idx_thread_items_user_messages
-             WHERE thread_id=?1 AND item_type='userMessage' ORDER BY rollout_ordinal DESC LIMIT 1"
+             WHERE thread_id=?1 AND item_type='userMessage' ORDER BY rollout_ordinal DESC LIMIT 2"
         ).ok();
         let mut names = if options.names {
             self.state
@@ -216,7 +216,8 @@ impl History {
             if id.len() > 128 {
                 continue;
             }
-            let updated = row.get::<_, i64>(1)? / 1000;
+            let updated_ms = row.get::<_, i64>(1)?;
+            let updated = updated_ms / 1000;
             let activity_ms = row.get::<_, Option<i64>>(2)?;
             // 기록 DB에서만 별도 ID를 사용합니다. 이름·프로젝트와 CLI는 대화 ID를 유지합니다.
             let segment = row
@@ -263,20 +264,35 @@ impl History {
             });
             let running = matches!(turn.as_ref(), Some((s,Some(_),None)) if s=="inProgress");
             let input = at_end.or(unmatched.filter(|_| running));
-            let follow_up_delay = match (follow_up.as_mut(), input) {
-                (Some(stmt), Some(ms)) => stmt
-                    .query_row([history_id], |r| {
-                        if r.get::<_, Option<bool>>(1)? != Some(true) {
-                            return Ok(None);
-                        }
-                        Ok(r.get::<_, Option<i64>>(0)?
-                            .and_then(|created| created.checked_sub(ms)))
-                    })
-                    .optional()?
-                    .flatten(),
-                _ => None,
-            };
-            if running && follow_up_delay.is_some_and(|delay| FOLLOW_UP_DELAY_MS.contains(&delay)) {
+            let mut follow_up_delay = None;
+            let mut bracketed = false;
+            if let (Some(stmt), Some(ms)) = (follow_up.as_mut(), input) {
+                let mut rows = stmt.query_map([history_id], |row| {
+                    if row.get::<_, Option<bool>>(1)? == Some(true) {
+                        row.get::<_, Option<i64>>(0)
+                    } else {
+                        Ok(None)
+                    }
+                })?;
+                if let Some(created) = rows.next().transpose()?.flatten() {
+                    follow_up_delay = created.checked_sub(ms);
+                    // 오래 대기한 추가 입력은 활동 전후의 두 입력이 모두 열린 턴에
+                    // 속하고, 최신 입력까지 대화 갱신 시각에 반영됐을 때만 인정합니다.
+                    bracketed = running
+                        && follow_up_delay.is_some_and(|d| d > *FOLLOW_UP_DELAY_MS.end())
+                        && created <= updated_ms
+                        && created / 1000 <= now
+                        && rows
+                            .next()
+                            .transpose()?
+                            .flatten()
+                            .is_some_and(|t| t > 0 && t < ms);
+                }
+            }
+            if running
+                && (bracketed
+                    || follow_up_delay.is_some_and(|delay| FOLLOW_UP_DELAY_MS.contains(&delay)))
+            {
                 unmatched = None;
             }
             if let Some(ms) = at_end {
