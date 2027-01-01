@@ -30,6 +30,8 @@ pub(super) struct Signal {
     earlier: Vec<Finished>,
     limited: bool,
     pub(super) retry: bool,
+    /// 대화별로 종료를 확인하지 못한 가장 이른 순번만 메모리에 둡니다.
+    pub(super) pending_end: Option<i64>,
     reverted: bool,
 }
 
@@ -64,7 +66,7 @@ struct Finished {
 }
 
 impl Signal {
-    /// 새 순번을 관측한 대화만 보완합니다. 처음 나타난 대화도 현재 구간의 종료만 셉니다.
+    /// 새 순번이 있거나 이전 종료가 미확정인 대화를 보완합니다. 처음 나타난 대화도 현재 구간의 종료만 셉니다.
     /// 최신 행은 일반 감지에 맡기고, 새 입력 대조 중 직전 종료가 가려진 경우만 포함합니다.
     pub(super) fn collect(
         &mut self,
@@ -135,10 +137,9 @@ impl Signal {
                 self.limited = true;
                 break;
             }
-            let Some(start) = start else {
-                continue;
-            };
-            let Some(at) = row.get::<_, Option<i64>>(3)? else {
+            // 내림차순으로 읽으므로 마지막에 남은 순번이 가장 오래된 미확정 행입니다.
+            let (Some(start), Some(at)) = (start, row.get::<_, Option<i64>>(3)?) else {
+                self.pending_end = Some(ordinal);
                 continue;
             };
             if start <= 0 || at < start || at > now {

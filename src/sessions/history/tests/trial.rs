@@ -1,5 +1,6 @@
 use super::*;
 use crate::sessions::trial::{Trial, FILE as TOTALS_FILE};
+mod late;
 
 #[test]
 fn older_counters_resume_without_backfill_fields() {

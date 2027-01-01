@@ -23,6 +23,8 @@ struct Observed {
     ordinal: i64,
     activity_ms: Option<i64>,
     ended: bool,
+    #[cfg(feature = "session-trial")]
+    pending_end: Option<i64>,
 }
 
 pub(super) struct History {
@@ -121,7 +123,14 @@ impl History {
             db.progress_handler(500, Some(move || Instant::now() > deadline))?;
         }
         let mut observed = HashMap::with_capacity(self.observed.len());
-        self.entries = self.read(options, now, &mut observed)?;
+        self.entries = self.read(
+            options,
+            now,
+            &mut observed,
+            #[cfg(feature = "session-trial")]
+            self.versions
+                .is_none_or(|previous| previous.1 != versions.1),
+        )?;
         // 집계용 범위 조회가 실패해도 화면은 갱신하고 다음 주기에 다시 읽습니다.
         #[cfg(feature = "session-trial")]
         if self.entries.iter().any(|entry| entry.signal.retry) {
@@ -139,6 +148,7 @@ impl History {
         options: SessionOptions,
         now: i64,
         observed: &mut HashMap<String, Observed>,
+        #[cfg(feature = "session-trial")] turns_changed: bool,
     ) -> Result<Vec<Entry>> {
         let projects = options.names && options.projects != ProjectDisplay::Hidden;
         let roots = if projects {
@@ -280,20 +290,6 @@ impl History {
                     unmatched = Some(ms);
                 }
             }
-            if let Some(ordinal) = ordinal {
-                observed.insert(
-                    history_id.to_owned(),
-                    Observed {
-                        ordinal,
-                        activity_ms: if unmatched.is_some() {
-                            previous_ms
-                        } else {
-                            activity_ms
-                        },
-                        ended: end.is_some(),
-                    },
-                );
-            }
             #[cfg(feature = "session-trial")]
             let signal = self
                 .trial_since
@@ -311,11 +307,24 @@ impl History {
                         && follow_up_delay.is_some_and(|ms| ms > 1000);
                     if options.recent {
                         if let Some(current) = ordinal {
+                            // 직전 종료가 아직 없다면 이력 DB가 바뀔 때 해당 순번부터 다시 확인합니다.
+                            // 이름 변경 등 상태 DB만 갱신된 경우에는 미확정 순번만 유지합니다.
+                            let pending = previous
+                                .and_then(|p| p.pending_end)
+                                .filter(|&o| o < current);
+                            let mut from = previous.map(|p| (p.ordinal, p.ended));
+                            if turns_changed || same_turn.is_none() {
+                                if let Some(first) = pending {
+                                    from = Some((first, false));
+                                }
+                            } else {
+                                signal.pending_end = pending;
+                            }
                             signal.collect(
                                 &self.turns,
                                 history_id,
                                 since..=now,
-                                previous.map(|p| (p.ordinal, p.ended)),
+                                from,
                                 current,
                                 end.is_some() && unmatched.is_some(),
                             );
@@ -324,6 +333,22 @@ impl History {
                     signal
                 })
                 .unwrap_or_default();
+            if let Some(ordinal) = ordinal {
+                observed.insert(
+                    history_id.to_owned(),
+                    Observed {
+                        ordinal,
+                        activity_ms: if unmatched.is_some() {
+                            previous_ms
+                        } else {
+                            activity_ms
+                        },
+                        ended: end.is_some(),
+                        #[cfg(feature = "session-trial")]
+                        pending_end: signal.pending_end,
+                    },
+                );
+            }
             let lookup = unmatched.map(|activity_ms| Key {
                 id: id.clone(),
                 segment,
